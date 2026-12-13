@@ -156,7 +156,12 @@ def _normalize_pdf_model_list(model_list: list[list[dict[str, Any]]]) -> None:
         bbox_fallback_count = 0
         dropped_count = 0
         for block in page_model_list:
-            if block.get("type") in LINE_METADATA_BLOCK_TYPES:
+            if block.pop("_restored_page_note", False):
+                block.pop("lines", None)
+                if not _is_valid_pdf_text_block(block):
+                    dropped_count += 1
+                    continue
+            elif block.get("type") in LINE_METADATA_BLOCK_TYPES:
                 if not _is_valid_pdf_text_block(block):
                     dropped_count += 1
                     continue

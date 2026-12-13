@@ -15,6 +15,7 @@ import pytest
 from PIL import Image
 
 from mineru.backend.analysis.pdf import ocr, window
+from mineru.backend.analysis.pdf.layout import _build_vl_style_layout_blocks
 
 
 @pytest.mark.parametrize("effort", ["high", "xhigh"])
@@ -53,7 +54,7 @@ def test_window_inline_inference_runs_outside_local_lock(
             [picture],
             [np.asarray(picture).copy()],
             deepcopy(layouts),
-            [],
+            _build_vl_style_layout_blocks(layouts, [picture]),
             [],
             [[]],
             None,

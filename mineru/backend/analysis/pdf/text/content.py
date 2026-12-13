@@ -3,17 +3,18 @@
 
 from __future__ import annotations
 
-
 import math
+import re
+from copy import deepcopy
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDF_NATIVE_SCRIPT_MARKUP_KEY, PDFTextEvidence, apply_text_evidence, prepare_text_evidence
 from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
+from docvortex.geometry import normalize_bbox
 from PIL import Image
-
-from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
 
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
@@ -24,6 +25,7 @@ from ..constants import (
     TITLE_BLOCK_TYPES,
 )
 from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
@@ -240,6 +242,90 @@ def _fill_native_pdf_text_spans(
         **({"unicode_map_errors": unicode_map_errors} if unicode_map_errors else {}),
         **({"_native_text": _native_text} if _native_text is not None else {}),
     )
+
+
+_ADJACENT_FIGURE_LABEL_RE = re.compile(
+    r"^(?:Extended Data |Supplementary )?Fig(?:ure)?\.?\s*(\d+[a-z]?)(?:\s*[|:.]|\s+(?-i:[A-Z]))",
+    re.IGNORECASE,
+)
+
+
+def _split_adjacent_figure_captions(
+    blocks: list[dict[str, Any]], spans: list[_AnalyzeSpan], size: tuple[float, float], geometry: PDFPageTextGeometry | None
+) -> None:
+    """Split merged detector lines before assigning native glyphs to neighboring figures."""
+    if geometry is None:
+        return
+    width, height = size
+    for i in reversed(range(2, len(blocks))):
+        left, right, caption = blocks[i - 2 : i + 1]
+        if caption.get("type") != "caption" or caption.get("content") or caption.get("angle"):
+            continue
+        if any(b.get("type") not in {BlockType.IMAGE, BlockType.CHART} for b in (left, right)):
+            continue
+        a, b, c = (normalize_bbox(item.get("bbox")) for item in (left, right, caption))
+        if not a or not b or not c or not (0 <= b[0] - a[2] <= 0.06 and abs(a[3] - b[3]) <= 0.02):
+            continue
+        if not (0 <= c[1] - max(a[3], b[3]) <= 0.03 and abs(c[0] - a[0]) <= 0.04 and abs(c[2] - b[2]) <= 0.04):
+            continue
+        split = round((a[2] + b[0]) / 2, 5)
+        cut = split * width
+        rows = [
+            s for s in spans if c[1] * height <= (s.bbox[1] + s.bbox[3]) / 2 <= c[3] * height and s.bbox[0] < cut < s.bbox[2]
+        ]
+        if not rows or any(
+            s.type != ContentType.TEXT or s.content or s.bbox[0] < (c[0] - 0.01) * width or s.bbox[2] > (c[2] + 0.01) * width
+            for s in rows
+        ):
+            continue
+        caption_spans = [
+            s
+            for s in spans
+            if c[1] * height <= (s.bbox[1] + s.bbox[3]) / 2 <= c[3] * height
+            and s.bbox[0] >= (c[0] - 0.01) * width
+            and s.bbox[2] <= (c[2] + 0.01) * width
+        ]
+        first = min(caption_spans, key=lambda s: s.bbox[1])
+        line1_spans = [s for s in caption_spans if s.bbox[1] < first.bbox[3]]
+        line1_y0 = min(s.bbox[1] for s in line1_spans)
+        line1_y1 = max(s.bbox[3] for s in line1_spans)
+        columns: list[list[tuple[float, str]]] = [[], []]
+        char_straddles_cut = False
+        for char in geometry.chars:
+            box = geometry.tight_bboxes.get(char.get("char_idx"))
+            if box is None:
+                continue
+            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            if not (c[0] * width <= x <= c[2] * width):
+                continue
+            if any(row.bbox[1] <= y <= row.bbox[3] for row in rows) and box[0] < cut < box[2]:
+                char_straddles_cut = True
+                break
+            if line1_y0 <= y <= line1_y1:
+                columns[int(x >= cut)].append((x, str(char.get("char", ""))))
+        if char_straddles_cut:
+            continue
+        labels = [
+            _ADJACENT_FIGURE_LABEL_RE.match(" ".join("".join(t for _, t in sorted(col)).split())) for col in columns
+        ]
+        if not labels[0] or not labels[1] or labels[0][1].casefold() == labels[1][1].casefold():
+            continue
+        if min(columns[1])[0] - cut > 0.025 * width or min(columns[0])[0] - c[0] * width > 0.025 * width:
+            continue
+        for row in rows:
+            x0, y0, x1, y1 = row.bbox
+            spans.append(replace(row, bbox=(cut, y0, x1, y1), metadata=row.metadata.copy()))
+            row.bbox = (x0, y0, cut, y1)
+        left_caption = deepcopy(caption)
+        left_caption["bbox"] = [c[0], c[1], split, c[3]]
+        right_caption = deepcopy(caption)
+        right_caption["bbox"] = [split, c[1], c[2], c[3]]
+        # Reading order must put each caption immediately after its own visual.
+        blocks[i - 1 : i + 1] = [
+            left_caption,
+            right,
+            right_caption,
+        ]
 
 
 def _group_page_spans_by_block(
@@ -614,6 +700,7 @@ def _fill_window_block_content_and_lines(
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
+            _split_adjacent_figure_captions(page_model_list, page_spans, page_size, page_text_geometry)
             page_spans = _fill_native_pdf_text_spans(
                 pdf_page,
                 page_spans,

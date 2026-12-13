@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -29,11 +30,14 @@ from ....model.runtime.execution import local_model_stage
 from ....utils.async_utils import drain_future, run_sync
 from ....model.runtime.memory import trim_process_heap
 from ..contracts import AnalyzeEffort
+from ....types import BBox, BlockType
 from .constants import (
     BATCH_RATIO,
     LAYOUT_BASE_BATCH_SIZE,
     MFR_BASE_BATCH_SIZE,
     NOT_EXTRACT_TYPES,
+    PAGE_NOTE_MIN_BODY_CHARS,
+    PAGE_NOTE_MIN_NOTE_CHARS,
     PIPELINE_DET_TYPE,
 )
 from .images import (
@@ -43,13 +47,16 @@ from .images import (
     load_images_from_pdf_bytes_range,
 )
 from .layout import (
+    _PageNoteEvidence,
     _build_vl_style_layout_blocks,
     _collect_table_items,
     _convert_vlm_results_to_model_list,
+    _find_bottom_note_candidates,
     _normalize_xhigh_vlm_blocks,
+    _restore_page_note_types,
 )
 from .normalization import _apply_layout_title_split
-from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page_snapshot_cache
+from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page_snapshot_cache, get_page_snapshot_entry
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
 
 if TYPE_CHECKING:
@@ -424,7 +431,9 @@ def _prepare_pdf_window(
                         **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
                     )
 
-        vl_style_layout_blocks = _build_vl_style_layout_blocks(images_layout_res, images_pil_list)
+        vl_style_layout_blocks = _build_vl_style_layout_blocks(
+            images_layout_res, images_pil_list, include_footer_images=effort != "xhigh"
+        )
 
         if parse_mode == "txt" and effort in {"medium", "high"}:
             with stage_timer("pdf.native_tables"):
@@ -503,6 +512,97 @@ def _prepare_pdf_window(
         table_items.clear()
 
 
+def _collect_page_note_evidence(
+    state: _WindowInputs,
+    page_idx: int,
+    blocks: list[dict[str, Any]],
+    layout: list[dict[str, Any]],
+    *,
+    parse_mode: Literal["txt", "ocr"],
+) -> _PageNoteEvidence | None:
+    """按需收集原生页面底部水平线与字符高度，供 xhigh 页脚/脚注恢复使用。"""
+    if parse_mode != "txt" or page_idx >= len(state.window_pages):
+        return None
+    candidates = _find_bottom_note_candidates(blocks, layout)
+    note_candidates = {index: box for index, (role, box) in candidates.items() if role == BlockType.PAGE_FOOTNOTE}
+    if not note_candidates:
+        return None
+
+    window_page = state.window_pages[page_idx]
+    raw_size = getattr(window_page, "size", None)
+    if not isinstance(raw_size, (list, tuple)) or len(raw_size) != 2:
+        return None
+    try:
+        page_w, page_h = float(raw_size[0]), float(raw_size[1])
+    except (TypeError, ValueError):
+        return None
+    if page_w <= 0 or page_h <= 0:
+        return None
+
+    text_geometry: PDFPageTextGeometry | None = None
+    vector_geometry: PDFPageVectorGeometry | None = None
+    snapshot_entry = get_page_snapshot_entry(state.page_snapshots, page_idx, window_page)
+    if snapshot_entry is not None:
+        full_snapshot = snapshot_entry.get_full_snapshot(window_page)
+        text_geometry = full_snapshot.text_geometry
+        vector_geometry = full_snapshot.vector_geometry
+        page_w, page_h = float(full_snapshot.page_size[0]), float(full_snapshot.page_size[1])
+    else:
+        if state.page_text_geometries is not None and page_idx < len(state.page_text_geometries):
+            text_geometry = state.page_text_geometries[page_idx]
+        if text_geometry is None and callable(getattr(window_page, "get_chars_with_geometry", None)):
+            text_geometry = window_page.get_chars_with_geometry()
+            if state.page_text_geometries is not None and page_idx < len(state.page_text_geometries):
+                state.page_text_geometries[page_idx] = text_geometry
+        if state.page_vector_geometries is not None and page_idx < len(state.page_vector_geometries):
+            vector_geometry = state.page_vector_geometries[page_idx]
+        if vector_geometry is None and callable(getattr(window_page, "get_vector_geometry", None)):
+            vector_geometry = window_page.get_vector_geometry()
+            if state.page_vector_geometries is not None and page_idx < len(state.page_vector_geometries):
+                state.page_vector_geometries[page_idx] = vector_geometry
+
+    rules: list[BBox] = []
+    if vector_geometry is not None:
+        for line in vector_geometry.drawing_lines:
+            if line.orientation != "horizontal":
+                continue
+            rx0 = max(0.0, min(1.0, float(line.bbox[0]) / page_w))
+            ry0 = max(0.0, min(1.0, float(line.bbox[1]) / page_h))
+            rx1 = max(0.0, min(1.0, float(line.bbox[2]) / page_w))
+            ry1 = max(0.0, min(1.0, float(line.bbox[3]) / page_h))
+            if ry0 >= 0.70 and rx1 - rx0 >= 0.05:
+                rules.append((rx0, ry0, rx1, ry1))
+
+    body_heights: list[float] = []
+    note_heights: dict[int, list[float]] = {index: [] for index in note_candidates}
+    if text_geometry is not None:
+        tight_bboxes = text_geometry.tight_bboxes or {}
+        for char in text_geometry.chars:
+            raw_box = tight_bboxes.get(char.get("char_idx")) or char.get("bbox")
+            if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+                continue
+            cx = ((float(raw_box[0]) + float(raw_box[2])) / 2.0) / page_w
+            cy = ((float(raw_box[1]) + float(raw_box[3])) / 2.0) / page_h
+            ch = (float(raw_box[3]) - float(raw_box[1])) / page_h
+            if ch <= 0:
+                continue
+            if 0.15 <= cy <= 0.75:
+                body_heights.append(ch)
+            for index, box in note_candidates.items():
+                if box[0] <= cx <= box[2] and box[1] <= cy <= box[3]:
+                    note_heights[index].append(ch)
+
+    body_char_height = median(body_heights) if len(body_heights) >= PAGE_NOTE_MIN_BODY_CHARS else None
+    note_char_heights = {
+        index: median(heights) for index, heights in note_heights.items() if len(heights) >= PAGE_NOTE_MIN_NOTE_CHARS
+    }
+    return _PageNoteEvidence(
+        horizontal_rules=tuple(rules),
+        body_char_height=body_char_height,
+        note_char_heights=note_char_heights,
+    )
+
+
 def _prepare_window_result(
     state: _WindowInputs,
     window_model_list: list[Any],
@@ -520,6 +620,9 @@ def _prepare_window_result(
         window_model_list = _convert_vlm_results_to_model_list(window_model_list)
     if effort == "xhigh":
         _normalize_xhigh_vlm_blocks(window_model_list)
+        for page_idx, (blocks, layout) in enumerate(zip(window_model_list, state.vl_style_layout_blocks, strict=True)):
+            evidence = _collect_page_note_evidence(state, page_idx, blocks, layout, parse_mode=parse_mode)
+            _restore_page_note_types(blocks, layout, evidence=evidence)
         _apply_layout_title_split(
             window_model_list,
             state.images_layout_res,
