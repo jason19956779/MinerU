@@ -243,3 +243,16 @@ def test_github_sanitized_url_plus_to_dot_saves_canonical_filename(tmp_path: Pat
     assert resolved is not None
     assert resolved.name == "docvortex-0.8.6+mineru.9-cp311-abi3-win_amd64.whl"
     assert actual_sha == digest
+
+
+def test_build_install_command_with_editable_targets(tmp_path: Path) -> None:
+    """Editable targets (-e <spec>) are passed in the same single uv pip install invocation."""
+    wheel_path, _ = make_docvortex_wheel(tmp_path / "wheels", version="0.8.6+mineru.9")
+    cmd = build_install_command(
+        installer="uv",
+        python_exe="/tmp/py",
+        wheel_path=wheel_path,
+        targets=[],
+        editable_targets=[".[dev,test]"],
+    )
+    assert cmd == ["uv", "pip", "install", "--python", "/tmp/py", str(wheel_path), "-e", ".[dev,test]"]

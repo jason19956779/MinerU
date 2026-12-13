@@ -149,50 +149,13 @@ if [ -n "$WHEEL_ARG" ]; then
     --wheel "$WHEEL_NAT"
   uv pip install --python "$VENV_PYTHON_NAT" "$WHEEL_NAT" -e "$MINERU_TARGET"
 elif [ "$FROM_MANIFEST" -eq 1 ]; then
-  RESOLVED_WHEEL="$(
-    "$VENV_PYTHON" - "$REPO_ROOT_NAT/downstream/compatibility.toml" "$REPO_ROOT_NAT/pyproject.toml" <<'PY'
-import sys
-import tempfile
-import tomllib
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[2]).resolve().parent / "scripts/ci"))
-from install_docvortex_from_manifest import detect_platform_key, resolve_custom_wheel, validate_manifest_agreement
-
-manifest_path = Path(sys.argv[1])
-pyproject_path = Path(sys.argv[2])
-manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-pinned, expected_ver, _ = validate_manifest_agreement(manifest, pyproject)
-plat = detect_platform_key()
-with tempfile.TemporaryDirectory() as tmp:
-    wheel_path, sha = resolve_custom_wheel(
-        manifest=manifest,
-        repo_root=pyproject_path.parent,
-        platform_key=plat,
-        explicit_wheel=None,
-        require_custom=True,
-        pinned=pinned,
-        expected_version=expected_ver,
-        temp_dir=Path(tmp),
-    )
-    assert wheel_path is not None
-    # Note: URL downloads into TemporaryDirectory are handled via install_docvortex_from_manifest.py directly.
-    if str(wheel_path).startswith(tmp):
-        raise SystemExit("URL_DOWNLOAD_REQUIRED")
-    print(wheel_path)
-PY
-  )" || STATUS=$?
-  if [ "${STATUS:-0}" -ne 0 ]; then
-    "$VENV_PYTHON" "$REPO_ROOT_NAT/scripts/ci/install_docvortex_from_manifest.py" \
-      --installer uv \
-      --python "$VENV_PYTHON_NAT" \
-      --manifest "$REPO_ROOT_NAT/downstream/compatibility.toml" \
-      --pyproject "$REPO_ROOT_NAT/pyproject.toml" \
-      --require-custom \
-      --target "$MINERU_TARGET"
-  else
-    uv pip install --python "$VENV_PYTHON_NAT" "$(native_path "$RESOLVED_WHEEL")" -e "$MINERU_TARGET"
-  fi
+  "$VENV_PYTHON" "$REPO_ROOT_NAT/scripts/ci/install_docvortex_from_manifest.py" \
+    --installer uv \
+    --python "$VENV_PYTHON_NAT" \
+    --manifest "$REPO_ROOT_NAT/downstream/compatibility.toml" \
+    --pyproject "$REPO_ROOT_NAT/pyproject.toml" \
+    --require-custom \
+    --editable-target "$MINERU_TARGET"
 else
   if [ ! -d "$DOCVORTEX_DIR" ] || [ ! -f "$DOCVORTEX_DIR/pyproject.toml" ]; then
     echo "ERROR: Sibling DocVortex checkout not found at $DOCVORTEX_DIR. Pass --docvortex <path>, --wheel <path>, or --from-manifest." >&2

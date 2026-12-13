@@ -217,6 +217,7 @@ def build_install_command(
     python_exe: str | None,
     wheel_path: Path | None,
     targets: list[str],
+    editable_targets: list[str] | None = None,
 ) -> list[str]:
     """Build the single atomic install command for uv or pip."""
     if installer == "uv":
@@ -231,6 +232,8 @@ def build_install_command(
     else:
         cmd.append("--only-binary=docvortex")
     cmd.extend(targets)
+    for editable in editable_targets or []:
+        cmd.extend(["-e", editable])
     return cmd
 
 
@@ -248,6 +251,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         default=[],
         help="Package/wheel target to install alongside DocVortex (repeatable)",
+    )
+    parser.add_argument(
+        "--editable-target",
+        action="append",
+        default=[],
+        help="Editable package target (-e <target>) to install alongside DocVortex (repeatable)",
     )
     parser.add_argument("--require-custom", action="store_true", help="Fail if no custom wheel can be verified")
     parser.add_argument("--verify-only", action="store_true", help="Verify manifest/wheel without running installer")
@@ -271,7 +280,9 @@ def main(argv: list[str] | None = None) -> int:
     pinned, expected_version, actual_dep = validate_manifest_agreement(manifest, pyproject_data)
     platform_key = args.platform or detect_platform_key()
 
-    targets = expand_targets(args.target or ["."], Path.cwd())
+    raw_targets = args.target if (args.target or args.editable_target) else ["."]
+    targets = expand_targets(raw_targets, Path.cwd())
+    editable_targets = list(args.editable_target)
     with tempfile.TemporaryDirectory(prefix="docvortex-manifest-") as tmp:
         wheel_path, sha = resolve_custom_wheel(
             manifest=manifest,
@@ -301,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
             python_exe=args.python,
             wheel_path=wheel_path,
             targets=targets,
+            editable_targets=editable_targets,
         )
         print("Running:", " ".join(cmd))
         subprocess.run(cmd, check=True)
