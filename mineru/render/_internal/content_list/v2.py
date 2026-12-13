@@ -38,6 +38,7 @@ from .common import (
     render_annotation_spans,
     render_embedded_content,
     resolve_legacy_image_source,
+    resolve_linked_fragment_pages,
     serialize_v2_spans,
     string_as_v2_spans,
     unit_bbox,
@@ -68,7 +69,7 @@ def render_content_list_v2(
 
     delimiters = latex_delimiters or LatexDelimitersConfig()
     output: list[list[dict[str, Any]]] = []
-    for page in middle_json.pages:
+    for page in resolve_linked_fragment_pages(middle_json):
         page_items: list[dict[str, Any]] = []
         for unit in iter_page_units(page.blocks):
             item = _render_unit(unit, asset_base_url=asset_base_url, delimiters=delimiters)

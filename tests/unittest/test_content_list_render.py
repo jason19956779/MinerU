@@ -22,6 +22,7 @@ from mineru.types import (
     ListBlock,
     MiddleJson,
     PageAuxTextBlock,
+    PageFootnoteBlock,
     PageInfo,
     ParagraphTitleBlock,
     RefTextBlock,
@@ -274,3 +275,118 @@ def test_content_list_v1_handles_empty_input_and_rejects_legacy_arguments() -> N
         render_content_list(middle.to_dict())  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="asset_base_url"):
         render_content_list(middle, asset_base_url=1)  # type: ignore[arg-type]
+
+
+def test_content_list_v1_resolves_linked_fragments_without_mutating_input() -> None:
+    """验证 V1 按 continues_from 合并拆分图注、跨栏面板图注、跨页脚注与正文碎片段。"""
+    if "continues_from" not in TextBlock.model_fields:
+        pytest.skip("The installed DocVortex release predates fragment links")
+
+    middle = MiddleJson(
+        metadata={"file_suffix": "pdf", "producer": Producer(name="mineru", version="test")},
+        is_full_document=True,
+        extensions=build_metadata(effort="high", parse_mode="txt"),
+        pages=[
+            _page(
+                0,
+                ImageBlock.model_validate(
+                    {
+                        "type": "image",
+                        "index": 0,
+                        "bbox": (0.1, 0.05, 0.9, 0.4),
+                        "content": [
+                            {"type": "image_body", "index": 0, "bbox": (0.1, 0.05, 0.9, 0.4), "content": ""},
+                            {
+                                "type": "image_caption",
+                                "index": 1,
+                                "bbox": (0.08, 0.42, 0.49, 0.46),
+                                "content": _inline("Fig. 4 Radar chart comparing ExampleTool. Example-"),
+                            },
+                            {
+                                "type": "image_caption",
+                                "index": 2,
+                                "bbox": (0.51, 0.42, 0.92, 0.46),
+                                "content": _inline("Tool occupies the outermost layer."),
+                                "continues_from": {"page_idx": 0, "block_index": 0, "child_index": 1},
+                            },
+                        ],
+                    }
+                ),
+                ChartBlock.model_validate(
+                    {
+                        "type": "chart",
+                        "index": 1,
+                        "bbox": (0.1, 0.5, 0.48, 0.7),
+                        "content": [
+                            {"type": "chart_body", "index": 1, "bbox": (0.1, 0.5, 0.48, 0.7), "content": ""},
+                            {
+                                "type": "chart_caption",
+                                "index": 2,
+                                "bbox": (0.08, 0.71, 0.49, 0.75),
+                                "content": _inline("Fig. 5 Left panel"),
+                            },
+                        ],
+                    }
+                ),
+                ChartBlock.model_validate(
+                    {
+                        "type": "chart",
+                        "index": 2,
+                        "bbox": (0.52, 0.5, 0.9, 0.7),
+                        "content": [
+                            {"type": "chart_body", "index": 2, "bbox": (0.52, 0.5, 0.9, 0.7), "content": ""},
+                            {
+                                "type": "chart_caption",
+                                "index": 3,
+                                "bbox": (0.51, 0.71, 0.92, 0.75),
+                                "content": _inline("and right panel."),
+                                "continues_from": {"page_idx": 0, "block_index": 1, "child_index": 1},
+                            },
+                        ],
+                    }
+                ),
+                TextBlock(
+                    type="text",
+                    index=3,
+                    bbox=(0.08, 0.77, 0.49, 0.81),
+                    anchor="legend-1",
+                    content=_inline("Legend lead"),
+                ),
+                TextBlock(
+                    type="text",
+                    index=4,
+                    bbox=(0.51, 0.77, 0.92, 0.81),
+                    content=_inline("legend tail."),
+                    continues_from={"page_idx": 0, "block_index": 3},
+                ),
+                PageFootnoteBlock(
+                    type="page_footnote",
+                    index=5,
+                    bbox=(0.1, 0.85, 0.9, 0.9),
+                    content=_inline("1 Data collected from"),
+                ),
+            ),
+            _page(
+                1,
+                PageFootnoteBlock(
+                    type="page_footnote",
+                    index=0,
+                    bbox=(0.1, 0.85, 0.9, 0.9),
+                    content=_inline("three study sites."),
+                    continues_from={"page_idx": 0, "block_index": 5},
+                ),
+            ),
+        ],
+    )
+    original = deepcopy(middle)
+
+    output = render_content_list(middle)
+
+    assert middle == original
+    assert output[0]["image_caption"] == ["Fig. 4 Radar chart comparing ExampleTool. ExampleTool occupies the outermost layer."]
+    assert output[1]["chart_caption"] == []
+    assert output[2]["chart_caption"] == ["Fig. 5 Left panel and right panel."]
+    assert output[3]["text"] == "Legend lead legend tail."
+    assert output[4] == {"type": "page_footnote", "text": "1 Data collected from three study sites.", "bbox": [100, 850, 900, 900], "page_idx": 0}
+    assert len(output) == 5
+    _assert_no_internal_fields(output)

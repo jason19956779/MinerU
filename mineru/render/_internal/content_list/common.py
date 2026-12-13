@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from docvortex.content.inline import inline_plain_text
+from docvortex.content.inline import inline_plain_text, join_inline_spans
 from docvortex.options import LatexDelimitersConfig
 from ....types import (
     BBox,
@@ -28,9 +28,12 @@ from ....types import (
     ImageBodyBlock,
     ImagePayloadBlock,
     IndexBlock,
+    InlineContentBlock,
     InlineSpan,
     ListBlock,
+    MiddleJson,
     PageBlock,
+    PageInfo,
     ParagraphTitleBlock,
     RefTextBlock,
     TableAnnotationBlock,
@@ -274,6 +277,114 @@ def classify_table(content: str) -> tuple[str, int]:
     return ("complex_table" if complex_table else "simple_table", table_nest_level)
 
 
+@dataclass(frozen=True, slots=True)
+class _LinkedFragment:
+    """保存可参与 continues_from 重排的物理片段位置。"""
+
+    page_pos: int
+    block_pos: int
+    block: InlineContentBlock
+    child_index: int | None = None
+
+
+def resolve_linked_fragment_pages(middle_json: MiddleJson) -> list[PageInfo]:
+    """在不修改输入 MiddleJson 的前提下按 continues_from 合并物理碎片段。"""
+    has_links = any(
+        getattr(fragment, "continues_from", None) is not None
+        for page in middle_json.pages
+        for block in page.blocks
+        for fragment in (
+            block.content if isinstance(block, (ImageBlock, TableBlock, ChartBlock, CodeBlock)) else (block,)
+        )
+    )
+    if not has_links:
+        return middle_json.pages
+
+    addresses: dict[tuple[int, int, int | None], _LinkedFragment] = {}
+    chains: dict[int, list[_LinkedFragment]] = {}
+    for page_pos, page in enumerate(middle_json.pages):
+        for block_pos, block in enumerate(page.blocks):
+            if isinstance(block, (ImageBlock, TableBlock, ChartBlock, CodeBlock)):
+                fragments = [
+                    _LinkedFragment(page_pos, block_pos, child, child_index)
+                    for child_index, child in enumerate(block.content)
+                    if isinstance(child, InlineContentBlock)
+                ]
+            elif isinstance(block, InlineContentBlock):
+                fragments = [_LinkedFragment(page_pos, block_pos, block)]
+            else:
+                continue
+            for fragment in fragments:
+                target = getattr(fragment.block, "continues_from", None)
+                if target is not None:
+                    previous = addresses.get((target.page_idx, target.block_index, target.child_index))
+                    if previous is not None:
+                        chain = chains.pop(id(previous.block), [previous])
+                        chain.append(fragment)
+                        chains[id(fragment.block)] = chain
+                if block.index is not None:
+                    addresses[(page.page_idx, block.index, fragment.child_index)] = fragment
+
+    if not chains:
+        return middle_json.pages
+
+    replaced_blocks: dict[tuple[int, int], PageBlock] = {}
+    removed_blocks: set[tuple[int, int]] = set()
+    replaced_children: dict[tuple[int, int], dict[int, VisualAnnotationBlock]] = {}
+    removed_children: dict[tuple[int, int], set[int]] = {}
+    for chain in chains.values():
+        destination = chain[0] if chain[0].child_index is None else chain[-1]
+        merged_content = join_inline_spans(fragment.block.content for fragment in chain)
+        replacement = destination.block.model_copy(
+            update={
+                "content": merged_content,
+                "continues_from": None,
+                "anchor": getattr(chain[0].block, "anchor", None),
+            }
+        )
+        if destination.child_index is None:
+            replaced_blocks[(destination.page_pos, destination.block_pos)] = replacement  # type: ignore[assignment]
+            for fragment in chain:
+                if fragment is not destination:
+                    removed_blocks.add((fragment.page_pos, fragment.block_pos))
+        else:
+            dest_key = (destination.page_pos, destination.block_pos)
+            replaced_children.setdefault(dest_key, {})[destination.child_index] = replacement  # type: ignore[assignment]
+            for fragment in chain:
+                if fragment is not destination and fragment.child_index is not None:
+                    removed_children.setdefault((fragment.page_pos, fragment.block_pos), set()).add(fragment.child_index)
+
+    resolved_pages: list[PageInfo] = []
+    for page_pos, page in enumerate(middle_json.pages):
+        new_blocks: list[PageBlock] = []
+        changed = False
+        for block_pos, block in enumerate(page.blocks):
+            key = (page_pos, block_pos)
+            if key in removed_blocks:
+                changed = True
+                continue
+            if key in replaced_blocks:
+                new_blocks.append(replaced_blocks[key])
+                changed = True
+                continue
+            child_replacements = replaced_children.get(key)
+            child_removals = removed_children.get(key)
+            if (child_replacements or child_removals) and isinstance(
+                block, (ImageBlock, TableBlock, ChartBlock, CodeBlock)
+            ):
+                replacements = child_replacements or {}
+                removals = child_removals or set()
+                updated_content = [
+                    replacements.get(idx, child) for idx, child in enumerate(block.content) if idx not in removals
+                ]
+                new_blocks.append(block.model_copy(update={"content": updated_content}))  # type: ignore[arg-type]
+                changed = True
+                continue
+            new_blocks.append(block)
+        resolved_pages.append(page.model_copy(update={"blocks": new_blocks}) if changed else page)
+    return resolved_pages
+
+
 __all__ = [
     "IndexLeaf",
     "ListLeaf",
@@ -290,6 +401,7 @@ __all__ = [
     "render_annotation_texts",
     "render_embedded_content",
     "resolve_legacy_image_source",
+    "resolve_linked_fragment_pages",
     "serialize_v2_spans",
     "sorted_annotations",
     "string_as_v2_spans",
