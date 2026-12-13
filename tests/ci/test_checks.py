@@ -298,17 +298,31 @@ def test_release_install_matrix_keeps_equivalent_wheel_smokes() -> None:
     assert set(job["strategy"]["matrix"]["python-version"]) == {"3.11", "3.12", "3.13", "3.14"}
     steps = job["steps"]
     assert all("pip install --upgrade pip" not in step.get("run", "") for step in steps)
-    pip = next(step for step in steps if "python -m pip install" in step.get("run", ""))
-    uv = next(step for step in steps if "uv pip install" in step.get("run", ""))
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    sparse = checkout["with"]["sparse-checkout"]
+    for required in (
+        "downstream/compatibility.toml",
+        "pyproject.toml",
+        "scripts/ci/install_docvortex_from_manifest.py",
+    ):
+        assert required in sparse
+    pip = next(step for step in steps if step.get("name") == "Install and verify release wheel with pip")
+    uv = next(step for step in steps if step.get("name") == "Install and verify release wheel with uv")
     setup_uv = next(step for step in steps if step.get("uses") == "astral-sh/setup-uv@v7")
     assert pip["if"] == "matrix.python-version == '3.12'"
     assert uv["if"] == setup_uv["if"] == "matrix.python-version != '3.12'"
     assert setup_uv["with"]["enable-cache"] is False
     assert "uv venv --python \"$(python -c 'import sys; print(sys.executable)')\"" in uv["run"].splitlines()
-    for step, installer, runner in [(pip, "python -m pip", ""), (uv, "uv pip", "uv run --no-project --no-sync ")]:
+    for step, installer, check_tool, runner in [
+        (pip, "pip", "python -m pip", ""),
+        (uv, "uv", "uv pip", "uv run --no-project --no-sync "),
+    ]:
         commands = step["run"].splitlines()
-        assert f"{installer} install --only-binary=docvortex dist/*.whl" in commands
-        assert f"{installer} check" in commands
+        assert (
+            f"python scripts/ci/install_docvortex_from_manifest.py --installer {installer} "
+            "--manifest downstream/compatibility.toml --target 'dist/*.whl'"
+        ) in commands
+        assert f"{check_tool} check" in commands
         assert f"{runner}mineru version --json" in commands
         assert f"{runner}mineru-kit --version" in commands
     smoke = next(line for line in pip["run"].splitlines() if line.startswith("python -I -c "))

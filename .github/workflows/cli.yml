@@ -99,7 +99,7 @@ jobs:
       - name: Install and check dependencies
         run: |
           uv venv --python "$(python -c 'import sys; print(sys.executable)')"
-          uv pip install --only-binary=docvortex '.[test]'
+          python scripts/ci/install_docvortex_from_manifest.py --installer uv --manifest downstream/compatibility.toml --target '.[test]'
           uv pip check
       - name: Run Linux unit tests
         if: runner.os == 'Linux'
@@ -175,7 +175,7 @@ jobs:
           uv venv
           # 先安装 CPU wheel，宿主求解复用已安装的兼容版本，避免下载 CUDA 运行时。
           uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --only-binary=docvortex '.[test,torch]'
+          python scripts/ci/install_docvortex_from_manifest.py --installer uv --manifest downstream/compatibility.toml --target '.[test,torch]'
           uv pip check
           uv run --no-project --no-sync python -c 'import torch, torchvision, transformers; assert torch.version.cuda is None'
       - name: Run Torch regressions

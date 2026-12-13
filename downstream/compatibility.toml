@@ -1,0 +1,34 @@
+# Downstream compatibility manifest for personal forks of MinerU and DocVortex.
+# Update via scripts/update-docvortex.sh when promoting a new verified DocVortex release.
+schema_version = 1
+
+[mineru]
+fork_repo = "https://github.com/jason19956779/MinerU.git"
+branch = "personal/main"
+upstream_repo = "https://github.com/opendatalab/MinerU.git"
+# 9ea76b9f is 1 commit after tag mineru-4.4.3-released (mineru-4.4.3-released-1-g9ea76b9f).
+upstream_base_commit = "9ea76b9faec641f2b8adbfe59f711f3b14e2e959"
+upstream_base_tag = "mineru-4.4.3-released"
+
+[docvortex]
+status = "interim-repacked"
+pinned = false
+version = "0.8.6+mineru.8"
+pyproject_spec = "docvortex>=0.8.6,<0.9"
+next_source_version = "0.8.6+mineru.9"
+fork_repo = "https://github.com/jason19956779/DocVortex.git"
+branch = "personal/main"
+commit = "7040d7a4bec564b69d61f54ebf51ea2ea8a57140"
+tag = ""
+upstream_repo = "https://github.com/myhloli/DocVortex.git"
+upstream_base_commit = "499921d7ae0d18bda55cce95f6ac2c848903d0d6"
+upstream_base_tag = "v0.8.6"
+
+[docvortex.wheels.win_amd64]
+filename = "docvortex-0.8.6+mineru.8-cp311-abi3-win_amd64.whl"
+sha256 = "7bfd38981d27bedf6b404a6826ed1492f6f72a055b0ad4b23bfd1c14576fa0d5"
+url = ""
+local_path = "experiment/review/docvortex-0.8.6+mineru.8-cp311-abi3-win_amd64.whl"
+python_tag = "cp311-abi3"
+platform_tag = "win_amd64"
+build_method = "repacked-interim"

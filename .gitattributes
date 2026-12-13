@@ -3,5 +3,7 @@
 *.html linguist-documentation
 *.css linguist-vendored
 *.scss linguist-vendored
+# Keep Bash maintenance scripts on LF across Windows Git Bash, WSL, and Linux.
+*.sh text eol=lf
 # PDF 回归样例按二进制保存，保留交叉引用表的定长字节。
 tests/fixtures/kit/*.pdf binary
