@@ -103,15 +103,13 @@ done
 [ "${#WHEELS[@]}" -gt 0 ] || { echo "ERROR: At least one --wheel <platform=path-or-url> is required" >&2; usage >&2; exit 2; }
 
 PYTHON_BIN=""
-if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
-  PYTHON_BIN="$REPO_ROOT/.venv/Scripts/python.exe"
-elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
-  PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
-elif command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1; then
-  PYTHON_BIN="python"
-else
+for cand in "$REPO_ROOT/.venv/Scripts/python.exe" "$REPO_ROOT/.venv/bin/python" python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+    PYTHON_BIN="$cand"
+    break
+  fi
+done
+if [ -z "$PYTHON_BIN" ]; then
   echo "ERROR: Python 3.11+ not found" >&2
   exit 1
 fi
@@ -215,19 +213,33 @@ with tempfile.TemporaryDirectory(prefix="docvortex-update-") as tmp:
             raise SystemExit(f"ERROR: SHA-256 mismatch for {plat}: expected {sha_overrides[plat]}, got {digest}")
 
         with ZipFile(wheel_file) as zf:
-            meta_files = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+            names = zf.namelist()
+            meta_files = [n for n in names if n.endswith(".dist-info/METADATA")]
+            wheel_files = [n for n in names if n.endswith(".dist-info/WHEEL")]
             if len(meta_files) != 1:
                 raise SystemExit(f"ERROR: Expected 1 METADATA in {wheel_file}, found {meta_files!r}")
             meta = Parser().parsestr(zf.read(meta_files[0]).decode("utf-8"))
-        if (meta.get("Name") or "").strip().lower() != "docvortex":
+            wheel_tags: list[str] = []
+            if len(wheel_files) == 1:
+                wheel_meta = Parser().parsestr(zf.read(wheel_files[0]).decode("utf-8"))
+                wheel_tags = [t.strip() for t in (wheel_meta.get_all("Tag") or []) if t.strip()]
+        pkg_name = (meta.get("Name") or "").strip()
+        if pkg_name.lower() != "docvortex":
             raise SystemExit(f"ERROR: Wheel {wheel_file} package is not docvortex")
         wheel_ver = (meta.get("Version") or "").strip()
         if wheel_ver != version:
             raise SystemExit(f"ERROR: Wheel {wheel_file} version {wheel_ver!r} != --version {version!r}")
 
-        parts = filename[:-4].split("-")
-        python_tag = "-".join(parts[2:4]) if len(parts) >= 5 else ""
-        platform_tag = parts[-1] if len(parts) >= 5 else plat
+        if len(wheel_tags) == 1:
+            canonical_tag = wheel_tags[0]
+            filename = f"{pkg_name}-{wheel_ver}-{canonical_tag}.whl"
+            tag_parts = canonical_tag.split("-")
+            python_tag = "-".join(tag_parts[:2]) if len(tag_parts) >= 3 else ""
+            platform_tag = tag_parts[-1]
+        else:
+            parts = filename[:-4].split("-")
+            python_tag = "-".join(parts[2:4]) if len(parts) >= 5 else ""
+            platform_tag = parts[-1] if len(parts) >= 5 else plat
         wheel_entries[plat] = {
             "filename": filename,
             "sha256": digest,

@@ -82,15 +82,13 @@ if [ "$NO_FETCH" -eq 0 ]; then
 fi
 
 PYTHON_BIN=""
-if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
-  PYTHON_BIN="$REPO_ROOT/.venv/Scripts/python.exe"
-elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
-  PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
-elif command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1; then
-  PYTHON_BIN="python"
-else
+for cand in "$REPO_ROOT/.venv/Scripts/python.exe" "$REPO_ROOT/.venv/bin/python" python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+    PYTHON_BIN="$cand"
+    break
+  fi
+done
+if [ -z "$PYTHON_BIN" ]; then
   echo "ERROR: Python 3.11+ not found for TOML inspection" >&2
   exit 1
 fi

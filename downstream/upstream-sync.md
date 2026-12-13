@@ -31,7 +31,17 @@
 
 - **MinerU `.github/workflows/cli.yml`**: `changes` and `ci-result` jobs already gate on `github.repository == 'opendatalab/MinerU'`. Install steps now route through `scripts/ci/install_docvortex_from_manifest.py`.
 - **MinerU `.github/workflows/python-package.yml`**: `validate-source` and `publish` already gate on `github.repository == 'opendatalab/MinerU'`. `check-install` uses `scripts/ci/install_docvortex_from_manifest.py` so custom DocVortex wheels can be verified once published.
-- **DocVortex `.github/workflows/publish.yml`**: `pypa/gh-action-pypi-publish@release/v1` is gated on `github.repository == 'myhloli/DocVortex'` so personal fork releases never attempt PyPI publication.
+- **DocVortex `.github/workflows/publish.yml`**: `gate` and `pypa/gh-action-pypi-publish@release/v1` are gated on `github.repository == 'myhloli/DocVortex'` so personal fork releases never run upstream's `origin/main` gate or attempt PyPI publication.
+- **DocVortex `.github/workflows/fork-release.yml`**: Manual `workflow_dispatch` workflow for `jason19956779/DocVortex` that validates `src/docvortex/version.py`, refuses to overwrite an existing tag/release, invokes `native-wheels.yml` (Rust `1.98.1` + `cibuildwheel`), and publishes all five platform wheels + `SHA256SUMS.txt` + `release-metadata.json` to a GitHub Release.
+
+## Development & Release Workflow (CI Releases + Local Dev Repack)
+
+- **Public fork experiment policy:** Because GitHub does not allow converting a public fork into a private repository, `experiment/` binaries, PDFs, wheels, logs, and derived paper outputs stay local and ignored via `experiment/.gitignore`; only scripts, patches, and non-content metadata (`experiment/inventory.json`, `run.json`) are committed.
+- **Local pure-Python DocVortex iteration:** When `rust/`, `Cargo.toml`, `Cargo.lock`, and `setup.py` have not changed relative to your base wheel, use `../DocVortex/scripts/repack-dev-wheel.sh --base-wheel <wheel> --install-venv .venv` to dynamically pack `src/docvortex/**` onto the base wheel's `_native` extension under a `+mineru.dev` version. Never publish or pin a repacked dev wheel.
+- **Releasing and pinning `0.8.6+mineru.9`+:**
+  1. Push reviewed `DocVortex` changes (with bumped `src/docvortex/version.py`) to `jason19956779/DocVortex` `personal/main`.
+  2. Run **Actions → Fork Release → Run workflow** on `personal/main` to build multi-platform native wheels and create the GitHub Release.
+  3. Copy the exact `scripts/update-docvortex.sh ... --pin` command from the GitHub Release notes, run `scripts/verify-integration.sh`, and commit/push `MinerU`.
 
 ## Installing with Plain `pip` or `uv`
 

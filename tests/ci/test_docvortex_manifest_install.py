@@ -207,3 +207,39 @@ def test_unpinned_missing_wheel_allows_binary_fallback(tmp_path: Path) -> None:
     assert wheel_path is None and sha is None
     cmd = build_install_command(installer="pip", python_exe=None, wheel_path=None, targets=["dist/mineru.whl"])
     assert cmd[1:] == ["-m", "pip", "install", "--only-binary=docvortex", "dist/mineru.whl"]
+
+
+def test_github_sanitized_url_plus_to_dot_saves_canonical_filename(tmp_path: Path) -> None:
+    """GitHub Releases replaces '+' with '.' in asset URLs; manifest filename keeps valid PEP 427 '+'."""
+    wheel_path, digest = make_docvortex_wheel(tmp_path / "src", version="0.8.6+mineru.9")
+    sanitized = tmp_path / "src" / "docvortex-0.8.6.mineru.9-cp311-abi3-win_amd64.whl"
+    wheel_path.replace(sanitized)
+    manifest, _ = write_pair(
+        tmp_path,
+        pinned=True,
+        version="0.8.6+mineru.9",
+        pyproject_dep="docvortex==0.8.6+mineru.9",
+        manifest_spec="docvortex==0.8.6+mineru.9",
+        wheel_entry=(
+            "\n[docvortex.wheels.win_amd64]\n"
+            'filename = "docvortex-0.8.6+mineru.9-cp311-abi3-win_amd64.whl"\n'
+            f'url = "{sanitized.as_uri()}"\n'
+            f'sha256 = "{digest}"\n'
+        ),
+    )
+    manifest_data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    dl_dir = tmp_path / "dl"
+    dl_dir.mkdir()
+    resolved, actual_sha = resolve_custom_wheel(
+        manifest=manifest_data,
+        repo_root=tmp_path,
+        platform_key="win_amd64",
+        explicit_wheel=None,
+        require_custom=True,
+        pinned=True,
+        expected_version="0.8.6+mineru.9",
+        temp_dir=dl_dir,
+    )
+    assert resolved is not None
+    assert resolved.name == "docvortex-0.8.6+mineru.9-cp311-abi3-win_amd64.whl"
+    assert actual_sha == digest
