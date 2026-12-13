@@ -14,12 +14,13 @@ from typing import Any, cast
 import aiosqlite
 
 from ...parser.page_range import format_page_range, parse_page_range_set
-from ...types import Tier
+from ...types import PageInfo, Tier
 from ..core.db import DatabaseManager
 from ..core.middle_json import read_cached_middle_json
 from ..rows import ParseBatchRow, ParseGroupRow, ParseRow
 from ..core.parse_artifacts import (
     find_current_batch_plan,
+    keep_batch_footnote_links,
     parse_batch_json_path,
     parse_batch_derived_pdf_path,
     parse_batch_plan_path,
@@ -201,7 +202,8 @@ class Compaction:
         done_rows: Sequence[ParseBatchRow],
     ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]] | None:
         """完整读取 done batch；任一源文件损坏时放弃本轮压缩。"""
-        pages_by_page_idx: dict[int, dict[str, Any]] = {}
+        pages_by_page_idx: dict[int, PageInfo] = {}
+        batch_by_page: dict[int, str] = {}
         envelope: dict[str, Any] = {}
         for row in reversed(done_rows):
             fpath = parse_batch_json_path(self.data_dir, sha256, tier, row["page_range"], row["done_at"])
@@ -215,16 +217,14 @@ class Compaction:
                 return None
             try:
                 middle_json = read_cached_middle_json(fpath)
-                batch_pages = [page.to_dict() for page in middle_json.pages]
+                batch_pages = middle_json.pages
             except Exception:
                 return None
             if not batch_pages:
                 return None
             for page in batch_pages:
-                page_idx = page.get("page_idx")
-                if type(page_idx) is not int or page_idx < 0:
-                    return None
-                pages_by_page_idx[page_idx] = page
+                pages_by_page_idx[page.page_idx] = page
+                batch_by_page[page.page_idx] = fpath
             current_envelope = {key: value for key, value in middle_json.to_dict().items() if key != "pages"}
             if not envelope:
                 envelope = current_envelope
@@ -238,11 +238,14 @@ class Compaction:
                     return None
                 try:
                     envelope["extensions"] = merge_layout_extensions(
-                        envelope["extensions"], current_envelope["extensions"], [page["page_idx"] for page in batch_pages]
+                        envelope["extensions"], current_envelope["extensions"], [page.page_idx for page in batch_pages]
                     )
                 except (KeyError, TypeError, ValueError):
                     return None
-        return (pages_by_page_idx, envelope) if pages_by_page_idx else None
+        if not pages_by_page_idx:
+            return None
+        pages = keep_batch_footnote_links(list(pages_by_page_idx.values()), batch_by_page)
+        return {page.page_idx: page.to_dict() for page in pages}, envelope
 
     def _write_compacted_json_files(
         self,

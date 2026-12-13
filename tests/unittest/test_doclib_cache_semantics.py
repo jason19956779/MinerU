@@ -357,6 +357,45 @@ def test_load_pages_from_done_batches_keeps_newest_page_idx(tmp_path: Path) -> N
     assert inline_text(pages[1].blocks[0].content) == "newer"  # type: ignore[union-attr]
 
 
+def test_cached_footnote_link_requires_the_original_predecessor(tmp_path: Path) -> None:
+    from docvortex.schema import PageFootnoteBlock
+
+    if "continues_from" not in PageFootnoteBlock.model_fields:
+        pytest.skip("The installed DocVortex release predates fragment links")
+    sha256 = "a" * 64
+    note = {"type": "page_footnote", "index": 0, "bbox": [0.1, 0.8, 0.9, 0.9], "content": _inline("Note")}
+    tail = {**note, "continues_from": {"page_idx": 0, "block_index": 0}}
+    _write_batch(
+        tmp_path,
+        sha256,
+        "standard",
+        "1-2",
+        1000,
+        [
+            {"page_idx": 0, "blocks": [note]},
+            {"page_idx": 1, "blocks": [tail]},
+        ],
+    )
+    old = {"page_range": "1-2", "done_at": 1000}
+    original = load_pages_from_done_batches(str(tmp_path), sha256, "standard", [old])
+    assert original[1].to_dict()["blocks"][0]["continues_from"] == tail["continues_from"]
+    assert "continues_from" not in filter_pages_by_user_range(original, "2")[0].to_dict()["blocks"][0]
+
+    _write_batch(
+        tmp_path,
+        sha256,
+        "standard",
+        "1",
+        2000,
+        [
+            {"page_idx": 0, "blocks": [{**note, "content": _inline("Different note")}]},
+        ],
+    )
+    new = {"page_range": "1", "done_at": 2000}
+    pages = load_pages_from_done_batches(str(tmp_path), sha256, "standard", [new, old])
+    assert "continues_from" not in pages[1].to_dict()["blocks"][0]
+
+
 def test_managed_api_server_args_use_tier_and_selected_port_for_process_start() -> None:
     assert api_server_args_for_tier("standard", host="127.0.0.1", port=16580) == [
         "--tier",

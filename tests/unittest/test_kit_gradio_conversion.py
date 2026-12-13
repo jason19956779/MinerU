@@ -410,7 +410,8 @@ def test_conversion_and_poll_are_full_non_generator_responses(tmp_path: Path, mo
             else:
                 file = receipt["outputs"][2]["value"]
                 assert file["meta"]["_type"] == "gradio.FileData"
-                assert unquote(file["url"]).endswith(file["path"]) and Path(file["path"]).is_file()
+                source_path = Path(file["path"])
+                assert unquote(file["url"]).endswith(source_path.as_posix()) and source_path.is_file()
                 downloader = next(fn.fn for fn in app.fns.values() if fn.name == "handler")
                 path, download_receipt = downloader(None, json.dumps({"run_id": receipt["outputs"][6]}), request)
                 assert path and not json.loads(download_receipt)["error"]

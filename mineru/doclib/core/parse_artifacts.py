@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 from ...errors import MineruError
 from ...parser.page_range import format_page_range as _page_numbers_to_range_str, parse_page_range_set
 from ...parser.pagination import SINGLE_PAGE_IMAGE_PLAN, PaginationPlan
-from ...types import MiddleJson, PageInfo, Tier
+from ...types import MiddleJson, PageFootnoteBlock, PageInfo, Tier
 from ...utils.atomic_file import atomic_output_path
 from ..rows import FileRow, ParseBatchRow, ParseRow
 from ..types import (
@@ -166,7 +166,25 @@ async def accessible_file_for_sha256(db: DatabaseManager, sha256: str) -> FileRo
 def filter_pages_by_user_range(pages: list[PageInfo], page_range: str) -> list[PageInfo]:
     """按用户的一基页码筛选缓存中的零基页面。"""
     requested_page_numbers = parse_page_range_set(page_range)
-    return [page for page in pages if page.page_idx + 1 in requested_page_numbers]
+    selected = [page for page in pages if page.page_idx + 1 in requested_page_numbers]
+    return keep_batch_footnote_links(selected, {page.page_idx: "" for page in selected})
+
+
+def keep_batch_footnote_links(pages: list[PageInfo], sources: dict[int, str]) -> list[PageInfo]:
+    """Keep physical footnote continuations only when both pages share their parse batch."""
+    result = []
+    for page in pages:
+        copies = {}
+        for i, block in enumerate(page.blocks):
+            if not isinstance(block, PageFootnoteBlock):
+                continue
+            target = getattr(block, "continues_from", None)
+            if target is not None and sources.get(target.page_idx) != sources[page.page_idx]:
+                copies[i] = block.model_copy(update={"continues_from": None})
+        result.append(
+            page.model_copy(update={"blocks": [copies.get(i, b) for i, b in enumerate(page.blocks)]}) if copies else page
+        )
+    return result
 
 
 def parse_batch_is_readable(data_dir: str, sha256: str, tier: Tier, batch: ParseRow) -> bool:
@@ -192,6 +210,7 @@ def load_pages_from_done_batches(
 ) -> list[PageInfo]:
     """读取当前或受支持的历史批次，保留最新重复页；损坏或未知缓存须重新解析。"""
     pages_by_page_idx: dict[int, PageInfo] = {}
+    batch_by_page: dict[int, str] = {}
     stale_page_numbers: set[int] = set()
     for row in reversed(done_rows):
         fpath = parse_batch_json_path(data_dir, sha256, tier, row["page_range"], row["done_at"])
@@ -205,6 +224,7 @@ def load_pages_from_done_batches(
                 source = _batch_image_source(fpath, sha256, parse_result, saved is not None)
             for page in parse_result.pages:
                 pages_by_page_idx[page.page_idx] = page
+                batch_by_page[page.page_idx] = fpath
                 if image_sources_by_page is not None:
                     image_sources_by_page[page.page_idx] = source
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -216,7 +236,8 @@ def load_pages_from_done_batches(
         raise MineruError(
             "stale_cache", "Cached document protocol is outdated or invalid; reparse the source document.", "page_range"
         )
-    return [pages_by_page_idx[page_idx] for page_idx in sorted(pages_by_page_idx)]
+    pages = [pages_by_page_idx[page_idx] for page_idx in sorted(pages_by_page_idx)]
+    return keep_batch_footnote_links(pages, batch_by_page)
 
 
 def parse_coverage(request_page_range: str, rows: list[ParseRow]) -> ParseCoverage:
@@ -243,6 +264,7 @@ __all__ = [
     "accessible_file_for_sha256",
     "find_current_batch_plan",
     "filter_pages_by_user_range",
+    "keep_batch_footnote_links",
     "load_pages_from_done_batches",
     "parse_artifact_directory",
     "parse_batch_derived_pdf_path",
