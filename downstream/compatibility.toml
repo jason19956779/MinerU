@@ -6,29 +6,37 @@ schema_version = 1
 fork_repo = "https://github.com/jason19956779/MinerU.git"
 branch = "personal/main"
 upstream_repo = "https://github.com/opendatalab/MinerU.git"
-# 9ea76b9f is 1 commit after tag mineru-4.4.3-released (mineru-4.4.3-released-1-g9ea76b9f).
 upstream_base_commit = "9ea76b9faec641f2b8adbfe59f711f3b14e2e959"
 upstream_base_tag = "mineru-4.4.3-released"
 
 [docvortex]
-status = "interim-repacked"
-pinned = false
-version = "0.8.6+mineru.8"
-pyproject_spec = "docvortex>=0.8.6,<0.9"
+status = "release"
+pinned = true
+version = "0.8.6+mineru.9"
+pyproject_spec = "docvortex==0.8.6+mineru.9"
 next_source_version = "0.8.6+mineru.9"
 fork_repo = "https://github.com/jason19956779/DocVortex.git"
 branch = "personal/main"
-commit = "7040d7a4bec564b69d61f54ebf51ea2ea8a57140"
-tag = ""
+commit = "e8e03774b78cce5c5b572993fd247daf388f05ac"
+tag = "v0.8.6+mineru.9"
 upstream_repo = "https://github.com/myhloli/DocVortex.git"
 upstream_base_commit = "499921d7ae0d18bda55cce95f6ac2c848903d0d6"
 upstream_base_tag = "v0.8.6"
 
+[docvortex.wheels.manylinux_x86_64]
+filename = "docvortex-0.8.6+mineru.9-cp311-abi3-manylinux_2_28_x86_64.whl"
+sha256 = "5ec7ce2f36712c80f054165775f125c14dd53844837b887656a1f1cebb887d10"
+url = "https://github.com/jason19956779/DocVortex/releases/download/v0.8.6%2Bmineru.9/docvortex-0.8.6%2Bmineru.9-cp311-abi3-manylinux_2_28_x86_64.whl"
+local_path = ""
+python_tag = "cp311-abi3"
+platform_tag = "manylinux_2_28_x86_64"
+build_method = "source-uv-build"
+
 [docvortex.wheels.win_amd64]
-filename = "docvortex-0.8.6+mineru.8-cp311-abi3-win_amd64.whl"
-sha256 = "7bfd38981d27bedf6b404a6826ed1492f6f72a055b0ad4b23bfd1c14576fa0d5"
-url = ""
-local_path = "experiment/review/docvortex-0.8.6+mineru.8-cp311-abi3-win_amd64.whl"
+filename = "docvortex-0.8.6+mineru.9-cp311-abi3-win_amd64.whl"
+sha256 = "f6ebdd18eb3ca441a3ee2cd8543183263fdba4626a615f8a53a63fbff480bfde"
+url = "https://github.com/jason19956779/DocVortex/releases/download/v0.8.6%2Bmineru.9/docvortex-0.8.6%2Bmineru.9-cp311-abi3-win_amd64.whl"
+local_path = ""
 python_tag = "cp311-abi3"
 platform_tag = "win_amd64"
-build_method = "repacked-interim"
+build_method = "source-uv-build"
