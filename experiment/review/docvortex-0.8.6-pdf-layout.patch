@@ -1,0 +1,1714 @@
+diff --git a/docs/JSON_PROTOCOL.md b/docs/JSON_PROTOCOL.md
+index f6a7efb..5448510 100644
+--- a/docs/JSON_PROTOCOL.md
++++ b/docs/JSON_PROTOCOL.md
+@@ -81,6 +81,21 @@ strict. Successfully converted batches can be cached and compacted when their
+ metadata/extensions/full-document flags agree; ordinary reads never rewrite files.
+ Unknown or damaged formats still require source reparse.
+ 
++## Linked text fragments
++
++Middle JSON allows an optional `continues_from` on a standalone text fragment,
++page footnote, or visual caption or footnote. The reference includes the
++preceding fragment's `page_idx` and top-level `block_index`. For a visual
++annotation, `child_index` gives its zero-based position in that block's
++`content` array. Both fragments keep their original content and bounding boxes.
++Links for page footnotes cross to the next physical page. The other fragment
++links resolve within a page, including across visual parents. Each predecessor
++can have one successor.
++
++Reading formats reflow linked text as a single paragraph. HTML source tracing
++lists each physical box. Structured Content exposes the link and the indices
++needed to resolve it. Full mode keeps cross-page notes on their source pages.
++
+ ## Table continuation relationships
+ 
+ For a top-level table, `continues_prev=True` refers to the nearest preceding
+diff --git a/schemas/middle-2.0.json b/schemas/middle-2.0.json
+index 4b7a413..c3d4844 100644
+--- a/schemas/middle-2.0.json
++++ b/schemas/middle-2.0.json
+@@ -180,6 +180,17 @@
+           ],
+           "default": null,
+           "title": "Anchor"
++        },
++        "continues_from": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ContinuationTarget"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null
+         }
+       },
+       "required": [
+@@ -470,6 +481,17 @@
+           ],
+           "default": null,
+           "title": "Anchor"
++        },
++        "continues_from": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ContinuationTarget"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null
+         }
+       },
+       "required": [
+@@ -666,6 +688,41 @@
+       "title": "CodeInlineSpan",
+       "type": "object"
+     },
++    "ContinuationTarget": {
++      "additionalProperties": false,
++      "description": "Address of the preceding fragment in the physical page tree.",
++      "properties": {
++        "page_idx": {
++          "minimum": 0,
++          "title": "Page Idx",
++          "type": "integer"
++        },
++        "block_index": {
++          "minimum": 0,
++          "title": "Block Index",
++          "type": "integer"
++        },
++        "child_index": {
++          "anyOf": [
++            {
++              "minimum": 0,
++              "type": "integer"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null,
++          "title": "Child Index"
++        }
++      },
++      "required": [
++        "page_idx",
++        "block_index"
++      ],
++      "title": "ContinuationTarget",
++      "type": "object"
++    },
+     "DocTitleBlock": {
+       "additionalProperties": false,
+       "properties": {
+@@ -1246,6 +1303,17 @@
+           ],
+           "default": null,
+           "title": "Anchor"
++        },
++        "continues_from": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ContinuationTarget"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null
+         }
+       },
+       "required": [
+@@ -1822,6 +1890,17 @@
+           ],
+           "default": null,
+           "title": "Anchor"
++        },
++        "continues_from": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ContinuationTarget"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null
+         }
+       },
+       "required": [
+@@ -2233,6 +2312,17 @@
+           ],
+           "default": null,
+           "title": "Anchor"
++        },
++        "continues_from": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ContinuationTarget"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null
+         }
+       },
+       "required": [
+@@ -2550,6 +2640,17 @@
+           ],
+           "default": null,
+           "title": "Anchor"
++        },
++        "continues_from": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ContinuationTarget"
++            },
++            {
++              "type": "null"
++            }
++          ],
++          "default": null
+         }
+       },
+       "required": [
+diff --git a/src/docvortex/foundation/_text.py b/src/docvortex/foundation/_text.py
+index a5d0ad9..b0c991e 100644
+--- a/src/docvortex/foundation/_text.py
++++ b/src/docvortex/foundation/_text.py
+@@ -54,6 +54,16 @@ def is_hyphen_at_line_end(line: str) -> bool:
+     return bool(LINE_END_HYPHEN_RE.search(line))
+ 
+ 
++def has_repeated_split_word(previous_content: str, next_content: str) -> bool:
++    """Use an intact spelling in either fragment to confirm a split proper name."""
++    left = LINE_END_HYPHEN_RE.search(previous_content)
++    right = re.match(r"[A-Z][A-Za-z]+", next_content)
++    if left is None or right is None:
++        return False
++    word = left[0].rstrip()[:-1] + right[0]
++    return bool(re.search(rf"\b{re.escape(word)}\b", previous_content[: left.start()] + " " + next_content[right.end() :]))
++
++
+ def _url_spans_line_boundary(previous_content: str, next_content: str) -> bool:
+     """判断无空格候选中是否存在严格横跨当前物理行边界的 URL。"""
+     stripped_previous = previous_content.rstrip()
+@@ -102,7 +112,9 @@ def resolve_text_line_boundary(
+                 )
+             )
+         )
+-        if stripped_next[0].islower() and not acronym and not hard_compound:
++        if has_repeated_split_word(processed_content, stripped_next) or (
++            stripped_next[0].islower() and not acronym and not hard_compound
++        ):
+             return processed_content[:-1], ""
+         return processed_content, ""
+     if re.search(r"\d[-–]$", processed_content) and stripped_next[0].isdigit():
+diff --git a/src/docvortex/postprocess/pages.py b/src/docvortex/postprocess/pages.py
+index 9f28d3d..e170d50 100644
+--- a/src/docvortex/postprocess/pages.py
++++ b/src/docvortex/postprocess/pages.py
+@@ -10,6 +10,8 @@ from pydantic import TypeAdapter
+ from .lists import fix_office_index_title_blocks, fix_office_paragraph_titles
+ from .page_blocks import process_page_blocks
+ from .paragraphs import merge_para_text_blocks
++from .pdf_figures import repair_pdf_layout
++from .pdf_footnotes import link_page_footnotes
+ from ..content.table import merge_table
+ from ..schema import ModelJson, PageInfo
+ from ..foundation.language import _code_language_model_scope
+@@ -34,6 +36,7 @@ def _remove_private_block_metadata(block: dict[str, Any]) -> None:
+         "label",
+         "_reference_start",
+         "_paragraph_boundary",
++        "_caption_fragment",
+         "_native_annotation_parent_bbox",
+         "_native_image_ready",
+         "_pdf_structure",
+@@ -99,8 +102,11 @@ def model_json_to_pages(model_json: ModelJson, *, structure_extension: dict | No
+             for page_model_list, page_idx in zip(copied_model_list, page_indices, strict=True)
+         ]
+     if use_bbox:
+-        merge_para_text_blocks(raw_pages)
++        figure_pages = repair_pdf_layout(raw_pages) if model_json.metadata.file_suffix == "pdf" else None
++        merge_para_text_blocks(raw_pages, figure_pages=figure_pages)
+         merge_table(raw_pages)
++        if model_json.metadata.file_suffix == "pdf":
++            link_page_footnotes(raw_pages)
+ 
+     if any("_pdf_structure" in block for page in raw_pages for block in page["blocks"]):
+         from .pdf_structure import finish_structure_pages
+diff --git a/src/docvortex/postprocess/paragraphs.py b/src/docvortex/postprocess/paragraphs.py
+index e818224..28683c1 100644
+--- a/src/docvortex/postprocess/paragraphs.py
++++ b/src/docvortex/postprocess/paragraphs.py
+@@ -6,6 +6,7 @@ from statistics import median
+ from typing import Any, TypeAlias
+ 
+ from ..content.spans import inline_span_plain_text
++from ..foundation._text import has_repeated_split_word
+ from ..schema import MERGE_TRANSPARENT_BLOCK_TYPES, BlockType
+ 
+ # 可信缩进与续排几何只放宽普通句末符，括号、引号、冒号和分号继续作为边界。
+@@ -39,9 +40,28 @@ CalculationBBox: TypeAlias = tuple[int, int, int, int]
+ OrderedBlock: TypeAlias = tuple[int, int, BlockDict]
+ 
+ 
+-def merge_para_text_blocks(pages: list[dict[str, Any]]) -> None:
++def _confirmed_wrap(previous: BlockDict, current: BlockDict, page: list[BlockDict]) -> bool:
++    """Require textual evidence for an exceptional PDF column or page boundary."""
++    left, right = _normalized_text_content(previous), _normalized_text_content(current)
++    if left.endswith(";"):
++        return bool(
++            re.search(r"\([^()]*\b(?:19|20)\d{2}[a-z]?;$", left)
++            and re.match(r"[A-Z][^()]{0,80}\b(?:19|20)\d{2}[a-z]?\b[^()]*\)", right)
++        )
++    if has_repeated_split_word(left, right):
++        return True
++    pair = re.search(r"\b[A-Z][a-z]+ [A-Z][a-z]+$", left)
++    name = re.match(r"[A-Z][a-z]+\b", right)
++    if not pair or not name:
++        return False
++    phrase = re.compile(r"\b" + re.escape(pair[0] + " " + name[0]) + r"\b")
++    return any(b.get("type") == BlockType.TEXT and phrase.search(_normalized_text_content(b)) for b in page)
++
++
++def merge_para_text_blocks(pages: list[dict[str, Any]], *, figure_pages: set[int] | None = None) -> None:
+     """按页面阅读顺序给可延续的文本或参考文献列表写入 continues_prev 标记。"""
+     ordered_blocks: list[OrderedBlock] = []
++    page_blocks: dict[int, list[BlockDict]] = {}
+     page_has_indented_body_paragraph: dict[int, bool] = {}
+     for page_info in pages:
+         blocks = page_info.get("blocks")
+@@ -58,6 +78,7 @@ def merge_para_text_blocks(pages: list[dict[str, Any]]) -> None:
+         if not isinstance(page_idx, int):
+             continue
+         # 在倒序合并和清理行框之前固定整页证据，不依赖邻页或当前阅读游标。
++        page_blocks[page_idx] = [b for b in blocks if isinstance(b, dict)]
+         page_has_indented_body_paragraph[page_idx] = any(
+             _is_indented_body_paragraph(block) for block in blocks if isinstance(block, dict)
+         )
+@@ -88,6 +109,17 @@ def merge_para_text_blocks(pages: list[dict[str, Any]]) -> None:
+             if "_pdf_structure" in previous_text_block:
+                 continue
+             if not _is_same_or_consecutive_page(current_page_idx, previous_page_idx):
++                gap = range(previous_page_idx + 1, current_page_idx)
++                if (
++                    current_type == BlockType.TEXT
++                    and figure_pages
++                    and gap
++                    and all(idx in figure_pages for idx in gap)
++                    and previous_text_block.get("type") == BlockType.TEXT
++                    and roots[(previous_page_idx, previous_order_idx)] is previous_text_block
++                    and can_auto_merge_text_blocks(current_block, previous_text_block)
++                ):
++                    current_block["continues_prev"] = True
+                 continue
+             # 列表末项必须经过完整正文判据，不能由参考条目侧车绕过句末或几何屏障。
+             previous_is_list_tail = roots[(previous_page_idx, previous_order_idx)].get("type") == BlockType.LIST
+@@ -98,17 +130,24 @@ def merge_para_text_blocks(pages: list[dict[str, Any]]) -> None:
+             ):
+                 current_block["continues_prev"] = True
+                 continue
+-            allow_layout_continuation = (
++            layout_wrap = (
+                 not is_ref_text
+                 and not previous_is_list_tail
+                 and current_block.get("_reference_start") is None
+                 and previous_text_block.get("_reference_start") is None
+-                and page_has_indented_body_paragraph[current_page_idx]
+                 and (current_page_idx != previous_page_idx or _is_forward_column_wrap(current_block, previous_text_block))
+             )
++            allow_layout_continuation = layout_wrap and page_has_indented_body_paragraph[current_page_idx]
++            confirmed_wrap = (
++                layout_wrap
++                and figure_pages is not None
++                and not current_block.get("anchor")
++                and _confirmed_wrap(previous_text_block, current_block, page_blocks[current_page_idx])
++            )
+             can_merge = _can_auto_merge_continuable_text_blocks(
+                 current_block,
+                 previous_text_block,
++                confirmed_wrap=confirmed_wrap,
+                 require_current_leading_edge=not is_ref_text,
+                 reject_digit_start=not is_ref_text,
+                 reject_uppercase_start=not is_ref_text,
+@@ -178,6 +217,7 @@ def _can_auto_merge_continuable_text_blocks(
+     reject_digit_start: bool,
+     reject_uppercase_start: bool,
+     allow_layout_continuation: bool = False,
++    confirmed_wrap: bool = False,
+ ) -> bool:
+     """复用正文与参考文献的公共文本边界、方向及几何续接规则。"""
+     current_metric_lines = _metric_line_bboxes(current_block)
+@@ -201,7 +241,7 @@ def _can_auto_merge_continuable_text_blocks(
+         return False
+     # 多行正文由自身行框确认首行贴左；单行的大写与句末放宽均交给后续行参照分支。
+     relax_text_boundary = allow_layout_continuation and not current_is_vertical and len(current_metric_lines) > 1
+-    if not _has_mergeable_text_boundary(
++    if not (confirmed_wrap and not current_is_vertical and len(current_metric_lines) > 1) and not _has_mergeable_text_boundary(
+         current_content,
+         previous_content,
+         reject_digit_start=reject_digit_start,
+@@ -237,6 +277,8 @@ def _find_previous_text_block(
+     """向前查找 text，视觉根块和合并透明块可跨过，其他语义块会阻断查找。"""
+     for previous_index in range(current_index - 1, -1, -1):
+         previous_block = ordered_blocks[previous_index][2]
++        if previous_block.get("_caption_fragment"):
++            return None
+         previous_type = previous_block.get("type")
+         if previous_type == BlockType.LIST:
+             tail = _direct_text_list_tail(previous_block)
+diff --git a/src/docvortex/public_api.py b/src/docvortex/public_api.py
+index 9fe38de..ac23f18 100644
+--- a/src/docvortex/public_api.py
++++ b/src/docvortex/public_api.py
+@@ -375,6 +375,7 @@ PUBLIC_API: dict[str, tuple[str, ...]] = {
+         "CodeChildBlock",
+         "CodeInlineSpan",
+         "ContinuableTextBlockBase",
++        "ContinuationTarget",
+         "DocTitleBlock",
+         "DocumentMetadata",
+         "DocumentModel",
+diff --git a/src/docvortex/render/_internal/common/planner.py b/src/docvortex/render/_internal/common/planner.py
+index 998f4b4..c4409fc 100644
+--- a/src/docvortex/render/_internal/common/planner.py
++++ b/src/docvortex/render/_internal/common/planner.py
+@@ -15,6 +15,7 @@ from ....schema import (
+     MERGE_TRANSPARENT_BLOCK_TYPES,
+     BlockType,
+     ContinuableTextBlockBase,
++    InlineContentBlock,
+     ListBlock,
+     MiddleJson,
+     PageBlock,
+@@ -22,6 +23,9 @@ from ....schema import (
+     RefTextBlock,
+     TableBlock,
+     TextBlock,
++    ChartBlock,
++    CodeBlock,
++    ImageBlock,
+ )
+ 
+ 
+@@ -58,20 +62,112 @@ def build_render_plan(
+         for page in copied.pages
+     ]
+     flattened = [planned for page in pages for planned in page]
+-    _merge_continued_text_blocks(flattened, mode, copy_on_merge=owned)
++    linked_blocks = _merge_linked_fragments(flattened, mode)
++    _merge_continued_text_blocks(flattened, mode, linked_blocks=linked_blocks, copy_on_merge=owned)
+     _merge_continued_list_blocks(flattened, mode, copy_on_merge=owned)
+     if mode is RenderMode.DEFAULT:
+-        _merge_continued_table_blocks(flattened)
++        _merge_continued_table_blocks(flattened, linked_blocks)
+     return pages
+ 
+ 
+-def _merge_continued_text_blocks(blocks: list[PlannedBlock], mode: RenderMode, *, copy_on_merge: bool = False) -> None:
++@dataclass(slots=True)
++class _Fragment:
++    parent: PlannedBlock
++    block: InlineContentBlock
++    child_index: int | None = None
++
++    @property
++    def source(self) -> SourceNode | None:
++        source = self.parent.sources
++        if source is None or self.child_index is None:
++            return source
++        return source.children[self.child_index]
++
++
++def _merge_linked_fragments(blocks: list[PlannedBlock], mode: RenderMode) -> set[int]:
++    """Reflow explicit continuations while keeping each physical source in the trace."""
++    addresses: dict[tuple[int, int, int | None], _Fragment] = {}
++    chains: dict[int, list[_Fragment]] = {}
++    for parent in blocks:
++        if parent.removed:
++            continue
++        block = parent.block
++        if isinstance(block, (ImageBlock, ChartBlock, TableBlock, CodeBlock)):
++            fragments = [
++                _Fragment(parent, child, i) for i, child in enumerate(block.content) if isinstance(child, InlineContentBlock)
++            ]
++        elif isinstance(block, InlineContentBlock):
++            fragments = [_Fragment(parent, block)]
++        else:
++            continue
++        for fragment in fragments:
++            target = getattr(fragment.block, "continues_from", None)
++            if target is not None and (mode is not RenderMode.FULL or target.page_idx == parent.page_idx):
++                previous = addresses.get((target.page_idx, target.block_index, target.child_index))
++                if previous is not None:
++                    chain = chains.pop(id(previous.block), [previous])
++                    chain.append(fragment)
++                    chains[id(fragment.block)] = chain
++            addresses[(parent.page_idx, block.index, fragment.child_index)] = fragment
++
++    removals: dict[int, tuple[PlannedBlock, set[int]]] = {}
++    linked_blocks = set()
++    for chain in chains.values():
++        linked_blocks.update(id(fragment.parent) for fragment in chain)
++        # Captions follow the final panel. Root text and notes stay at the first fragment.
++        destination = chain[0] if chain[0].child_index is None else chain[-1]
++        content = join_inline_spans(fragment.block.content for fragment in chain)
++        source = destination.source
++        if source is not None:
++            source.refs = [ref for fragment in chain if fragment.source is not None for ref in fragment.source.refs]
++        if isinstance(destination.block, TextBlock):
++            destination.parent.text_contents = [content]
++        else:
++            replacement = destination.block.model_copy(
++                update={"content": content, "continues_from": None, "anchor": getattr(chain[0].block, "anchor", None)}
++            )
++            if destination.child_index is None:
++                destination.parent.block = replacement
++            else:
++                parent = destination.parent
++                children = list(parent.block.content)
++                children[destination.child_index] = replacement
++                parent.block = parent.block.model_copy(update={"content": children})
++        for fragment in chain:
++            if fragment is destination:
++                continue
++            if fragment.child_index is None:
++                fragment.parent.removed = True
++            else:
++                _, indices = removals.setdefault(id(fragment.parent), (fragment.parent, set()))
++                indices.add(fragment.child_index)
++
++    for parent, indices in removals.values():
++        parent.block = parent.block.model_copy(
++            update={"content": [child for i, child in enumerate(parent.block.content) if i not in indices]}
++        )
++        if parent.sources is not None:
++            parent.sources.children = [node for i, node in enumerate(parent.sources.children) if i not in indices]
++    return linked_blocks
++
++
++def _merge_continued_text_blocks(
++    blocks: list[PlannedBlock],
++    mode: RenderMode,
++    *,
++    linked_blocks: set[int],
++    copy_on_merge: bool = False,
++) -> None:
+     """将续文接入前序正文或正文列表直属末项，保留物理来源及 FULL 的跨页分段。"""
+     previous_text: PlannedBlock | None = None
+     previous_reference: PlannedBlock | None = None
+     copied_lists: set[int] = set()
+     for current in blocks:
+         is_text = isinstance(current.block, TextBlock)
++        if is_text and id(current) in linked_blocks:
++            previous_text = None
++            previous_reference = None
++            continue
+         is_reference = isinstance(current.block, RefTextBlock)
+         previous = previous_text if is_text else previous_reference if is_reference else None
+         anchored = is_text and isinstance(current.block.anchor, str) and bool(current.block.anchor.strip())
+@@ -146,7 +242,7 @@ def _merge_continued_list_blocks(blocks: list[PlannedBlock], mode: RenderMode, *
+             previous_list = previous_reference_list = current
+ 
+ 
+-def _merge_continued_table_blocks(blocks: list[PlannedBlock]) -> None:
++def _merge_continued_table_blocks(blocks: list[PlannedBlock], linked_blocks: set[int]) -> None:
+     """按最近原片段及相邻物理页消费续表标记，安全拼接到当前累计表。"""
+     previous_fragment: PlannedBlock | None = None
+     merge_target: PlannedBlock | None = None
+@@ -159,6 +255,8 @@ def _merge_continued_table_blocks(blocks: list[PlannedBlock]) -> None:
+             and previous_fragment is not None
+             and previous_fragment.page_idx + 1 == current.page_idx
+             and merge_target is not None
++            and id(current) not in linked_blocks
++            and id(merge_target) not in linked_blocks
+         ):
+             merged = _merge_table_content_with_columns(
+                 merge_target.block.model_dump(mode="python", exclude_none=True),
+diff --git a/src/docvortex/render/_internal/epub/renderer.py b/src/docvortex/render/_internal/epub/renderer.py
+index 00119ec..ad374ab 100644
+--- a/src/docvortex/render/_internal/epub/renderer.py
++++ b/src/docvortex/render/_internal/epub/renderer.py
+@@ -1094,13 +1094,20 @@ def _resolve_document_title(middle_json: MiddleJson, explicit_title: str | None)
+ def _stable_identifier(middle_json: MiddleJson, *, title: str, authors: tuple[str, ...], language: str) -> str:
+     """由规范化 MiddleJson 和不随渲染时间变化的元数据生成稳定 UUID URN。"""
+     document_payload = middle_json.model_dump(mode="json")
+-    # 新增说明书签的默认空值不参与内容指纹，保留旧文档的确定性 EPUB 标识。
++    # Absent optional relations and annotation anchors preserve existing EPUB identifiers.
+     for page in document_payload["pages"]:
+-        for block in page["blocks"]:
++        pending = list(page["blocks"])
++        while pending:
++            block = pending.pop()
++            if block.get("continues_from") is None:
++                block.pop("continues_from", None)
+             if block["type"] in {BlockType.IMAGE, BlockType.TABLE, BlockType.CHART, BlockType.CODE}:
+                 for child in block["content"]:
+                     if str(child["type"]).endswith(("caption", "footnote")) and child.get("anchor") is None:
+                         child.pop("anchor", None)
++                pending.extend(block["content"])
++            elif block["type"] in {BlockType.LIST, BlockType.INDEX}:
++                pending.extend(block["content"])
+     seed = json.dumps(
+         {
+             "middle_json": document_payload,
+diff --git a/src/docvortex/render/_internal/structured_content/renderer.py b/src/docvortex/render/_internal/structured_content/renderer.py
+index 0682357..51455bc 100644
+--- a/src/docvortex/render/_internal/structured_content/renderer.py
++++ b/src/docvortex/render/_internal/structured_content/renderer.py
+@@ -72,6 +72,14 @@ def render_structured_content(
+         exclude={"pages", "schema_id", "schema_version"},
+         exclude_defaults=True,
+     )
++    linked_roots = set()
++    for page in middle_json.pages:
++        for block in page.blocks:
++            fragments = block.content if isinstance(block, (ImageBlock, TableBlock, ChartBlock, CodeBlock)) else [block]
++            for fragment in fragments:
++                target = getattr(fragment, "continues_from", None)
++                if target is not None:
++                    linked_roots.update(((page.page_idx, block.index), (target.page_idx, target.block_index)))
+     pages = [
+         {
+             "page_idx": page.page_idx,
+@@ -80,6 +88,7 @@ def render_structured_content(
+                     block,
+                     delimiters=delimiters,
+                     asset_base_url=asset_base_url,
++                    include_index=(page.page_idx, block.index) in linked_roots,
+                 )
+                 for block in page.blocks
+             ],
+@@ -94,6 +103,7 @@ def _render_content_block(
+     *,
+     delimiters: LatexDelimitersConfig,
+     asset_base_url: str,
++    include_index: bool,
+ ) -> dict[str, Any]:
+     """保留父块元数据，并把 block 内容收敛为 Markdown 字符串。"""
+     payload = block.model_dump(
+@@ -101,6 +111,8 @@ def _render_content_block(
+         exclude=_REMOVED_BLOCK_FIELDS,
+         exclude_defaults=True,
+     )
++    if include_index:
++        payload["index"] = block.index
+     if isinstance(block, (DocTitleBlock, ParagraphTitleBlock)):
+         content = render_title_inline_content(block, delimiters)
+         payload["content"] = escape_standalone_marker_rule(escape_text_block_markdown_prefix(content))
+@@ -132,8 +144,8 @@ def _render_content_block(
+         delimiters=delimiters,
+         asset_base_url=asset_base_url,
+     )
+-    payload["captions"] = _render_annotation_group(block, _CAPTION_TYPES, delimiters)
+-    payload["footnotes"] = _render_annotation_group(block, _FOOTNOTE_TYPES, delimiters)
++    payload["captions"] = _render_annotation_group(block, _CAPTION_TYPES, delimiters, include_index=include_index)
++    payload["footnotes"] = _render_annotation_group(block, _FOOTNOTE_TYPES, delimiters, include_index=include_index)
+     image_source = _resolve_visual_image_source(block, asset_base_url)
+     if image_source is not None:
+         payload["image_source"] = image_source
+@@ -144,6 +156,8 @@ def _render_annotation_group(
+     block: VisualBlock,
+     accepted_types: set[str],
+     delimiters: LatexDelimitersConfig,
++    *,
++    include_index: bool,
+ ) -> list[dict[str, Any]]:
+     """按源 index 稳定排序视觉说明，并保留可用 bbox 与 Markdown 内容。"""
+     annotations: list[tuple[int, VisualAnnotationBlock]] = []
+@@ -156,10 +170,15 @@ def _render_annotation_group(
+             and child.type in accepted_types
+         ):
+             annotations.append((position, child))
+-    annotations.sort(key=_annotation_sort_key)
++    if not include_index:
++        annotations.sort(key=_annotation_sort_key)
+     rendered_annotations: list[dict[str, Any]] = []
+-    for _, child in annotations:
++    for position, child in annotations:
+         annotation_payload: dict[str, Any] = {}
++        if include_index:
++            annotation_payload["child_index"] = position
++        if child.continues_from is not None:
++            annotation_payload["continues_from"] = child.continues_from.model_dump(exclude_defaults=True)
+         if child.bbox is not None:
+             annotation_payload["bbox"] = list(child.bbox)
+         if child.anchor is not None:
+diff --git a/src/docvortex/schema.py b/src/docvortex/schema.py
+index 7320008..087de04 100644
+--- a/src/docvortex/schema.py
++++ b/src/docvortex/schema.py
+@@ -511,9 +511,18 @@ class ContinuableTextBlockBase(InlineContentBlock):
+     continues_prev: bool | None = None
+ 
+ 
++class ContinuationTarget(_StrictMiddleModel):
++    """Address of the preceding fragment in the physical page tree."""
++
++    page_idx: int = Field(ge=0)
++    block_index: int = Field(ge=0)
++    child_index: int | None = Field(default=None, ge=0)
++
++
+ class TextBlock(ContinuableTextBlockBase):
+     type: Literal[BlockType.TEXT]  # type: ignore[reportIncompatibleVariableOverride]
+     anchor: str | None = None
++    continues_from: ContinuationTarget | None = None
+ 
+ 
+ class RefTextBlock(ContinuableTextBlockBase):
+@@ -553,6 +562,7 @@ class PageFootnoteBlock(InlineContentBlock):
+ 
+     type: Literal[BlockType.PAGE_FOOTNOTE]  # type: ignore[reportIncompatibleVariableOverride]
+     anchor: str | None = None
++    continues_from: ContinuationTarget | None = None
+ 
+ 
+ class ImagePayloadBlock(BlockBase):
+@@ -620,6 +630,7 @@ class ImageAnnotationBlock(InlineContentBlock):
+ 
+     type: Literal[BlockType.IMAGE_CAPTION, BlockType.IMAGE_FOOTNOTE]  # type: ignore[reportIncompatibleVariableOverride]
+     anchor: str | None = None
++    continues_from: ContinuationTarget | None = None
+ 
+ 
+ class TableAnnotationBlock(InlineContentBlock):
+@@ -627,6 +638,7 @@ class TableAnnotationBlock(InlineContentBlock):
+ 
+     type: Literal[BlockType.TABLE_CAPTION, BlockType.TABLE_FOOTNOTE]  # type: ignore[reportIncompatibleVariableOverride]
+     anchor: str | None = None
++    continues_from: ContinuationTarget | None = None
+ 
+ 
+ class ChartAnnotationBlock(InlineContentBlock):
+@@ -634,6 +646,7 @@ class ChartAnnotationBlock(InlineContentBlock):
+ 
+     type: Literal[BlockType.CHART_CAPTION, BlockType.CHART_FOOTNOTE]  # type: ignore[reportIncompatibleVariableOverride]
+     anchor: str | None = None
++    continues_from: ContinuationTarget | None = None
+ 
+ 
+ class CodeAnnotationBlock(InlineContentBlock):
+@@ -641,6 +654,7 @@ class CodeAnnotationBlock(InlineContentBlock):
+ 
+     type: Literal[BlockType.CODE_CAPTION, BlockType.CODE_FOOTNOTE]  # type: ignore[reportIncompatibleVariableOverride]
+     anchor: str | None = None
++    continues_from: ContinuationTarget | None = None
+ 
+ 
+ ListChildBlock: TypeAlias = Annotated[
+@@ -1069,6 +1083,8 @@ class PageInfo(_StrictMiddleModel):
+             child = pending.pop()
+             if "continues_prev" in child.model_fields_set:
+                 raise ValueError("nested blocks must not contain continues_prev")
++            if isinstance(child, TextBlock) and child.continues_from is not None:
++                raise ValueError("nested text blocks must not contain continues_from")
+             pending.extend(_iter_child_blocks(child))
+         return self
+ 
+@@ -1096,9 +1112,34 @@ class MiddleJson(DocumentModel):
+                             f"Fixed-layout top-level block requires bbox: "
+                             f"file_suffix={self.metadata.file_suffix}, page_idx={page.page_idx}, index={block.index}"
+                         )
++        _validate_fragment_links(self.pages)
+         return self
+ 
+ 
++def _validate_fragment_links(pages: list[PageInfo]) -> None:
++    available: dict[tuple[int, int, int | None], BlockType] = {}
++    claimed: set[tuple[int, int, int | None]] = set()
++    figure_captions = {BlockType.IMAGE_CAPTION, BlockType.CHART_CAPTION}
++    for page in pages:
++        for block in page.blocks:
++            for child_index, fragment in [(None, block), *enumerate(_iter_child_blocks(block))]:
++                target = getattr(fragment, "continues_from", None)
++                if target is not None:
++                    key = (target.page_idx, target.block_index, target.child_index)
++                    source_type = available.get(key)
++                    same_role = source_type == fragment.type or {source_type, fragment.type} <= figure_captions
++                    page_gap = page.page_idx - target.page_idx
++                    allowed_gap = page_gap == 1 if fragment.type == BlockType.PAGE_FOOTNOTE else page_gap == 0
++                    if (
++                        not same_role or not allowed_gap or key in claimed
++                        or (child_index is None) != (target.child_index is None)
++                        or getattr(fragment, "anchor", None) or getattr(fragment, "continues_prev", None)
++                    ):
++                        raise ValueError("continues_from must reference an earlier compatible fragment with a single successor")
++                    claimed.add(key)
++                available[(page.page_idx, block.index, child_index)] = fragment.type
++
++
+ __all__ = [
+     "DocumentMetadata",
+     "DocumentProperties",
+@@ -1139,6 +1180,7 @@ __all__ = [
+     "StringContentBlock",
+     "InlineContentBlock",
+     "ContinuableTextBlockBase",
++    "ContinuationTarget",
+     "TextBlock",
+     "RefTextBlock",
+     "TitleBlockBase",
+diff --git a/tests/unittest/test_postprocess_pages.py b/tests/unittest/test_postprocess_pages.py
+index 97f4062..50d393a 100644
+--- a/tests/unittest/test_postprocess_pages.py
++++ b/tests/unittest/test_postprocess_pages.py
+@@ -79,6 +79,16 @@ def test_model_json_to_pages_replaces_raw_model_list_entrypoint() -> None:
+     assert not hasattr(pages_module, "model_list_to_pages")
+ 
+ 
++def test_alternating_header_repair_is_pdf_only_and_preserves_input() -> None:
++    header = {"type": "header", "content": "Article", "bbox": [0.06, 0.03, 0.15, 0.05]}
++    title = dict(header, type="paragraph_title", anchor=None, level=2)
++    model = _model_json([[header], [], [header], [], [title]])
++    assert model_json_to_pages(model)[4].blocks[0].type == "header"
++    assert model.pages[4][0]["type"] == "paragraph_title"
++    model.metadata.file_suffix = "ofd"
++    assert model_json_to_pages(model)[4].blocks[0].type == "paragraph_title"
++
++
+ def test_model_json_to_pages_keeps_equation_type_without_mutating_input() -> None:
+     """验证 equation 经单页后处理和严格对象化后保持类型、内容与图片载荷。"""
+     model_list = [
+diff --git a/tests/unittest/test_postprocess_paragraphs.py b/tests/unittest/test_postprocess_paragraphs.py
+index 844bf6f..b04292c 100644
+--- a/tests/unittest/test_postprocess_paragraphs.py
++++ b/tests/unittest/test_postprocess_paragraphs.py
+@@ -7,7 +7,8 @@ from _span_test_utils import inline as _inline
+ from _span_test_utils import inline_text
+ 
+ from docvortex.postprocess.paragraphs import can_auto_merge_ref_text_blocks, can_auto_merge_text_blocks, merge_para_text_blocks
+-from docvortex.schema import BlockType
++from docvortex.postprocess.pdf_figures import repair_pdf_layout
++from docvortex.schema import BlockType, PageInfo
+ 
+ 
+ def _text_block(
+@@ -1383,3 +1384,236 @@ def test_page_indentation_does_not_join_unrelated_layout_regions(layout: str, pr
+         current["content"] = _inline(inline_text(current["content"]).lower())
+     merge_para_text_blocks([{"page_idx": 0, "blocks": [previous, current, witness]}])
+     assert not current.get("continues_prev", False)
++
++
++def test_figure_page_allows_only_supported_body_continuation() -> None:
++    previous, current = _horizontal_pair()
++    image = {
++        "index": 0,
++        "type": "image",
++        "bbox": [0.1, 0.1, 0.9, 0.8],
++        "content": [
++            {"type": "image_body", "index": 0, "content": ""},
++            {"type": "image_caption", "index": 1, "content": _inline("Fig. 1. Results")},
++        ],
++    }
++    for page_id, ending, expected in [(1, "continues", True), (1, "finished.", False), (3, "continues", False)]:
++        pages = [
++            {"page_idx": 0, "blocks": [deepcopy(previous)]},
++            {"page_idx": page_id, "blocks": [deepcopy(image)]},
++            {"page_idx": page_id + 1, "blocks": [deepcopy(current)]},
++        ]
++        pages[0]["blocks"][0]["content"] = _inline(ending)
++        merge_para_text_blocks(pages, figure_pages=repair_pdf_layout(pages))
++        assert bool(pages[-1]["blocks"][0].get("continues_prev")) is expected
++
++
++def test_running_head_requires_repeated_margin_evidence() -> None:
++    def head(kind: str, y: float) -> dict:
++        return {"type": kind, "index": 0, "bbox": [0.06, y, 0.15, y + 0.02], "content": _inline("Article")}
++
++    pages = [
++        {"page_idx": i, "blocks": [head(kind, y)]}
++        for i, kind, y in [
++            (0, "header", 0.03),
++            (2, "header", 0.031),
++            (4, "paragraph_title", 0.032),
++            (6, "paragraph_title", 0.2),
++        ]
++    ]
++    repair_pdf_layout([*pages, {"page_idx": 1, "blocks": []}])
++    assert [p["blocks"][0]["type"] for p in pages] == ["header", "header", "header", "paragraph_title"]
++
++
++def test_chart_crop_deduplication_requires_materialized_covering_chart() -> None:
++    from docvortex.postprocess.pdf_figures import remove_duplicate_crops
++
++    image = {
++        "type": "image",
++        "bbox": [0.1, 0.1, 0.9, 0.3],
++        "content": [{"type": "image_body", "content": "", "image_path": "upper.jpg"}],
++    }
++    chart = {"type": "chart", "bbox": [0.1, 0.1, 0.9, 0.6], "content": [{"type": "chart_body", "content": ""}]}
++    blocks = [image, chart]
++    remove_duplicate_crops(blocks)
++    assert blocks == [image, chart]
++    chart["content"].append({"type": "chart_caption", "content": _inline("Fig. 1 | Chart")})
++    chart["content"][0]["image_path"] = "whole.jpg"
++    remove_duplicate_crops(blocks)
++    assert blocks == [chart]
++
++
++def test_caption_continuation_moves_after_its_lead_with_styles() -> None:
++    note = {"type": "image_footnote", "bbox": [0.51, 0.7, 0.94, 0.75], "content": _inline("continues here.")}
++    figure = {
++        "index": 0,
++        "type": "image",
++        "bbox": [0.06, 0.1, 0.94, 0.69],
++        "content": [{"type": "image_body", "content": ""}, note],
++    }
++    lead = {"index": 2, "type": "text", "bbox": [0.06, 0.7, 0.49, 0.76], "content": _inline("Fig. 1 | Evidence")}
++    blocks = [figure, lead]
++    assert repair_pdf_layout([{"page_idx": 0, "blocks": blocks}]) == {0}
++    assert blocks == [figure]
++    left, right = figure["content"][-2:]
++    assert left["bbox"] == lead["bbox"]
++    assert right["bbox"] == [0.51, 0.7, 0.94, 0.75]
++    assert left["type"] == right["type"] == "image_caption"
++    assert right["continues_from"] == {"page_idx": 0, "block_index": 0, "child_index": 1}
++
++
++@pytest.mark.parametrize("anchor", [None, "", "section"])
++def test_header_conversion_respects_anchors_and_page_schema(anchor: str | None) -> None:
++    def heading(kind: str) -> dict:
++        return {"type": kind, "index": 0, "bbox": [0.06, 0.03, 0.15, 0.05], "content": _inline("Article")}
++
++    title = dict(heading("paragraph_title"), level=2, anchor=anchor)
++    pages = [{"page_idx": i, "blocks": [heading("header")] if i % 2 == 0 else []} for i in range(4)]
++    pages.append({"page_idx": 4, "blocks": [title]})
++    repair_pdf_layout(pages)
++    assert title["type"] == ("paragraph_title" if anchor else "header")
++    PageInfo.model_validate(pages[-1])
++
++
++def test_repeated_form_title_on_every_page_is_preserved() -> None:
++    pages = [
++        {"page_idx": i, "blocks": [{"type": role, "bbox": [0.06, 0.03, 0.15, 0.05], "content": "Invoice"}]}
++        for i, role in enumerate(["header", "header", "paragraph_title", "text"])
++    ]
++    original = deepcopy(pages)
++    repair_pdf_layout(pages)
++    assert pages == original
++
++
++@pytest.mark.parametrize("case", ["prose", "barrier", "narrow", "terminal", "empty", "missing_index", "ambiguous", "anchored"])
++def test_ambiguous_figure_caption_keeps_original_blocks(case: str) -> None:
++    note = {"type": "image_footnote", "bbox": [0.51, 0.7, 0.94, 0.75], "content": "continues here."}
++    figure = {"type": "image", "bbox": [0.06, 0.1, 0.94, 0.69], "content": [{"type": "image_body", "content": ""}, note]}
++    lead = {"index": 2, "type": "text", "bbox": [0.06, 0.7, 0.49, 0.76], "content": "Fig. 1 | Evidence"}
++    blocks = [figure, lead]
++    if case in ("prose", "ambiguous"):
++        blocks.extend([dict(note, type="text"), {"type": "text", "bbox": [0.51, 0.751, 0.94, 0.79], "content": "More prose"}])
++        if case == "prose":
++            figure["content"].pop()
++    elif case == "barrier":
++        blocks.insert(1, {"type": "paragraph_title", "content": "Methods"})
++    elif case == "narrow":
++        figure["bbox"][2] = 0.49
++    elif case == "terminal":
++        lead["content"] += "."
++    elif case == "empty":
++        figure["content"].pop()
++        blocks.extend([{"type": "text", "bbox": [0.06, 0.761, 0.49, 0.8], "content": ""}, dict(note, type="text")])
++    elif case == "missing_index":
++        del lead["index"]
++    elif case == "anchored":
++        note["anchor"] = "note"
++    original = deepcopy(blocks)
++    assert not repair_pdf_layout([{"page_idx": 0, "blocks": blocks}])
++    assert blocks == original
++
++
++def test_slide_title_over_materialized_backdrop_is_preserved() -> None:
++    title = {"type": "paragraph_title", "bbox": [0.21, 0.22, 0.29, 0.24], "content": "Findings"}
++    image = {
++        "type": "image",
++        "bbox": [0, 0, 1, 1],
++        "content": [{"type": "image_body", "image_path": "poster.jpg"}, {"type": "image_caption", "content": "Fig. 1 | Study"}],
++    }
++    blocks = [title, image]
++    assert not repair_pdf_layout([{"page_idx": 0, "blocks": blocks}])
++    assert blocks == [title, image]
++
++
++@pytest.mark.parametrize("kind", ["text", "paragraph_title"])
++def test_separate_multi_panel_legend_keeps_its_own_text_and_styles(kind: str) -> None:
++    image = {"type": "image", "bbox": [0.7, 0.7, 0.86, 0.8], "content": [{"type": "image_body", "content": ""}]}
++    label = {"type": "text", "bbox": [0.7, 0.81, 0.86, 0.83], "content": "Panel label"}
++    lead = {"index": 2, "type": "text", "bbox": [0.06, 0.85, 0.49, 0.87], "content": _inline("Fig. 2 | Results")}
++    if kind == "paragraph_title":
++        lead.update(type=kind, level=2)
++    else:
++        lead["content"][0]["styles"] = ["bold"]
++    blocks = [
++        image,
++        label,
++        lead,
++        {"index": 3, "type": "text", "bbox": [0.06, 0.871, 0.49, 0.89], "content": "(A) Control. (B) Results"},
++        {"index": 4, "type": "text", "bbox": [0.51, 0.85, 0.94, 0.88], "content": "by group. (C) Summary."},
++    ]
++    blocks[3]["content"] = [{"type": "text", "content": blocks[3]["content"], "styles": ["bold"]}]
++    repair_pdf_layout([{"page_idx": 0, "blocks": blocks}])
++    assert "level" not in lead
++    assert len(blocks) == 5
++    assert len(image["content"]) == 1
++    assert lead["type"] == "text" and lead["content"][0]["styles"] == ["bold"]
++    assert blocks[3]["continues_from"] == {"page_idx": 0, "block_index": 2}
++    assert blocks[4]["continues_from"] == {"page_idx": 0, "block_index": 3}
++
++
++@pytest.mark.parametrize("panels", [1, 2])
++@pytest.mark.parametrize("continuation", ["and setup.", "1.5× the range."])
++def test_column_caption_follows_the_last_panel(panels: int, continuation: str) -> None:
++    lead = {"type": "chart_caption", "index": 1, "bbox": [0.06, 0.7, 0.49, 0.76], "content": _inline("Fig. 1 | Extraction")}
++    lead["content"][0]["styles"] = ["bold"]
++    tail = {"type": "chart_caption", "index": 3, "bbox": [0.51, 0.7, 0.94, 0.75], "content": _inline(continuation)}
++    body = {"type": "chart_body", "index": 0, "content": ""}
++    blocks = [{"index": 0, "type": "chart", "bbox": [0.06, 0.1, 0.94, 0.69], "content": [body, lead]}]
++    if panels == 2:
++        blocks[0]["bbox"][2] = 0.48
++        blocks.append({"index": 2, "type": "chart", "bbox": [0.52, 0.1, 0.94, 0.69], "content": [dict(body, index=2)]})
++    blocks[-1]["content"].append(tail)
++    pages = [{"page_idx": 0, "blocks": blocks}]
++    assert repair_pdf_layout(pages) == {0}
++    assert len(blocks) == panels
++    assert sum(len(b["content"]) for b in blocks) == panels + 2
++    assert lead["bbox"] == [0.06, 0.7, 0.49, 0.76]
++    assert tail["bbox"] == [0.51, 0.7, 0.94, 0.75]
++    assert tail["continues_from"] == {"page_idx": 0, "block_index": 0, "child_index": 1}
++    assert lead["content"][0]["styles"] == ["bold"]
++    assert inline_text(tail["content"]) == continuation
++    original = deepcopy(pages)
++    repair_pdf_layout(pages)
++    assert pages == original
++
++
++@pytest.mark.parametrize("case", ["complete", "new_label", "panel", "offset", "anchor", "footnote"])
++def test_independent_caption_blocks_remain_separate(case: str) -> None:
++    lead = {"type": "image_caption", "bbox": [0.06, 0.7, 0.49, 0.76], "content": "Fig. 1 | Extraction"}
++    tail = {"type": "image_caption", "bbox": [0.51, 0.7, 0.94, 0.75], "content": "and setup."}
++    if case == "complete":
++        lead["content"] += "."
++    elif case == "new_label":
++        tail["content"] = "fig. 2 | Other results"
++    elif case == "panel":
++        lead["content"] = "a, First panel"
++        tail["content"] = "b, Other results."
++    elif case == "offset":
++        tail["bbox"][1] = 0.73
++    elif case == "anchor":
++        tail["anchor"] = "other"
++    else:
++        tail["type"] = "image_footnote"
++    blocks = [{"index": 0, "type": "image", "bbox": [0.06, 0.1, 0.94, 0.69], "content": [{"type": "image_body"}, lead, tail]}]
++    original = deepcopy(blocks)
++    repair_pdf_layout([{"page_idx": 0, "blocks": blocks}])
++    assert blocks == original
++
++
++@pytest.mark.parametrize(
++    "end,start,linked",
++    [
++        ("see (Smith, 2025;", "Jones et al., 2024) describe", True),
++        ("see Smith, 2025;", "Jones et al., 2024) describe", False),
++        ("compared to Paper-", "Banana by one point. PaperBanana also", True),
++        ("compared to Paper-", "Banana by one point.", False),
++        ("using Nano Banana", "Pro and Alpha. Nano Banana Pro also", True),
++        ("using Nano Banana", "Pro and Alpha.", False),
++    ],
++)
++def test_pdf_wrap_needs_positive_evidence(end: str, start: str, linked: bool) -> None:
++    left = _text_block(0, end, [0.51, 0.8, 0.9, 0.9], [[0.51, 0.8, 0.9, 0.84], [0.51, 0.85, 0.9, 0.9]])
++    right = _text_block(0, start, [0.1, 0.1, 0.49, 0.2], [[0.1, 0.1, 0.49, 0.14], [0.1, 0.15, 0.49, 0.2]])
++    pages = [{"page_idx": 0, "blocks": [left]}, {"page_idx": 1, "blocks": [right]}]
++    merge_para_text_blocks(pages, figure_pages=set())
++    assert bool(right.get("continues_prev")) == linked
+diff --git a/src/docvortex/postprocess/pdf_figures.py b/src/docvortex/postprocess/pdf_figures.py
+new file mode 100644
+index 0000000..d4ef245
+--- /dev/null
++++ b/src/docvortex/postprocess/pdf_figures.py
+@@ -0,0 +1,382 @@
++"""Conservative layout repairs for repeated page furniture and figure panels."""
++
++from __future__ import annotations
++
++import re
++from collections import defaultdict
++from typing import Any
++
++from ..content.spans import inline_span_plain_text
++from ..foundation._text import has_repeated_split_word
++from ..geometry import calculate_overlap_area_in_bbox1_area_ratio as coverage
++from ..geometry import normalize_bbox
++
++Block = dict[str, Any]
++_FIGURE_LABEL = re.compile(r"^(?:Extended Data |Supplementary )?Fig(?:ure)?\.?\s+\d+[a-z]?(?:\s*[|:.]|\s+(?-i:[A-Z]))", re.I)
++_MARGIN = {"header", "footer", "page_number", "page_footnote", "aside_text"}
++_VISUAL = {"image", "chart"}
++
++
++def _text(block: Block) -> str:
++    content = block.get("content")
++    return (inline_span_plain_text(content) if isinstance(content, list) else str(content or "")).strip()
++
++
++def _unanchored(block: Block) -> bool:
++    return not block.get("anchor") and "_pdf_structure" not in block
++
++
++def restore_running_heads(pages: list[dict[str, Any]]) -> None:
++    """Require a recurring recto/verso pattern with independently classified headers."""
++    groups = defaultdict(list)
++    indices = {page["page_idx"] for page in pages}
++    for page in pages:
++        for block in page["blocks"]:
++            if not isinstance(block, dict) or block.get("type") not in {"header", "paragraph_title", "text"}:
++                continue
++            box = normalize_bbox(block.get("bbox"))
++            if box and 0 <= box[1] and box[3] <= 0.08 and _unanchored(block):
++                text = " ".join(_text(block).casefold().split())
++                if 0 < len(text) <= 80:
++                    groups[text].append((page["page_idx"], block, box))
++    for members in groups.values():
++        positions = {i for i, _, _ in members}
++        if len({i % 2 for i in positions}) != 1 or len(positions) < 3:
++            continue
++        if not any(i + 1 in indices and i + 2 in positions for i in positions):
++            continue
++        anchors = [(i, box) for i, block, box in members if block["type"] == "header"]
++        for page_idx, block, box in members:
++            if block["type"] == "header":
++                continue
++            matching = {i for i, a in anchors if i != page_idx and max(abs(x - y) for x, y in zip(a, box)) < 0.009}
++            if len(matching) >= 2:
++                block["type"] = "header"
++                for key in ("level", "lines", "anchor", "continues_prev"):
++                    block.pop(key, None)
++
++
++def _materialized(visual: Block) -> bool:
++    return any(
++        child.get("type") == visual["type"] + "_body" and (child.get("image_base64") or child.get("image_path"))
++        for child in visual["content"]
++    )
++
++
++def _numbered_caption(visual: Block) -> bool:
++    return any(c.get("type") == visual["type"] + "_caption" and _FIGURE_LABEL.match(_text(c)) for c in visual["content"])
++
++
++def remove_duplicate_crops(blocks: list[Block]) -> None:
++    charts = [
++        b
++        for b in blocks
++        if b.get("type") == "chart"
++        and normalize_bbox(b.get("bbox"))
++        and isinstance(b.get("content"), list)
++        and _materialized(b)
++        and _numbered_caption(b)
++    ]
++    if not charts:
++        return
++    for i in reversed(range(len(blocks))):
++        image = blocks[i]
++        children = image.get("content")
++        if image.get("type") != "image" or not _unanchored(image) or not isinstance(children, list) or len(children) != 1:
++            continue
++        box = normalize_bbox(image.get("bbox"))
++        if not box or children[0].get("type") != "image_body" or children[0].get("content"):
++            continue
++        for chart in charts:
++            parent = chart["bbox"]
++            if (
++                abs(parent[1] - box[1]) < 0.006
++                and abs(parent[0] - box[0]) < 0.01
++                and abs(parent[2] - box[2]) < 0.01
++                and coverage(box, parent) >= 0.98
++                and parent[3] > box[3]
++            ):
++                del blocks[i]
++                break
++
++
++def _caption_piece(block: Block) -> bool:
++    return bool(_unanchored(block) and normalize_bbox(block.get("bbox")) and _text(block))
++
++
++def _starts_bold(block: Block) -> bool:
++    content = block.get("content")
++    return bool(isinstance(content, list) and content and "bold" in content[0].get("styles", []))
++
++
++def _aligned_columns(left: Block, right: Block) -> bool:
++    box, cur = left["bbox"], right["bbox"]
++    return 0 <= cur[0] - box[2] <= 0.06 and abs(cur[1] - box[1]) <= 0.006
++
++
++def _continues_across(left: Block, right: Block) -> bool:
++    return _aligned_columns(left, right) and _text(right)[:1].islower()
++
++
++def _caption_continues(left: Block, right: Block, *, same_caption_owner: bool = False) -> bool:
++    if not _aligned_columns(left, right):
++        return False
++    start, end = _text(left), _text(right)
++    return bool(
++        _FIGURE_LABEL.match(start)
++        and not start.endswith((".", "!", "?", "。", "！", "？"))
++        and not _FIGURE_LABEL.match(end)
++        and right["bbox"][3] <= left["bbox"][3] + 0.01
++        and (
++            end[:1].islower()
++            or re.match(r"\d+\.\d+\s*[×x]", end)
++            or has_repeated_split_word(start, end)
++            or (
++                same_caption_owner
++                and start.endswith(":")
++                and start.count("(") > start.count(")")
++                and re.match(r"^[A-Z][^().!?]{0,80}\)", end)
++            )
++        )
++    )
++
++
++def _join_caption_columns(page_idx: int, left: Block, right: Block) -> None:
++    """Join a numbered legend below one visual or two adjacent, aligned panels."""
++    first, last = left["content"], right["content"]
++    if len(first) < 2 or len(last) < 2:
++        return
++    lead_index = -2 if left is right else -1
++    lead, tail = first[lead_index], last[-1]
++    if not isinstance(left.get("index"), int) or lead.get("continues_from") or tail.get("continues_from"):
++        return
++    for parent, piece in ((left, lead), (right, tail)):
++        if piece.get("type") != parent["type"] + "_caption" or not _caption_piece(piece):
++            return
++        if not 0 <= piece["bbox"][1] - parent["bbox"][3] <= 0.03:
++            return
++    if left is not right:
++        a, b = left["bbox"], right["bbox"]
++        if not (0 <= b[0] - a[2] <= 0.1 and abs(a[1] - b[1]) <= 0.01 and abs(a[3] - b[3]) <= 0.01):
++            return
++        if len(last) != 2 or last[0].get("type") != right["type"] + "_body":
++            return
++    if not _caption_continues(lead, tail, same_caption_owner=left is right):
++        return
++    tail["continues_from"] = {
++        "page_idx": page_idx,
++        "block_index": left["index"],
++        "child_index": len(first) + lead_index,
++    }
++
++
++def _recover_caption_below_panels(page_idx: int, blocks: list[Block], i: int) -> bool:
++    """Recover a caption misread as a visual note and an adjacent paragraph."""
++    if i < 2:
++        return False
++    left_panel, right_panel, tail = blocks[i - 2 : i + 1]
++    if tail.get("type") != "text" or not _caption_piece(tail) or tail.get("continues_from"):
++        return False
++    if not isinstance(tail.get("index"), int) or not isinstance(right_panel.get("index"), int):
++        return False
++    if any(panel.get("type") not in _VISUAL or not _unanchored(panel) for panel in (left_panel, right_panel)):
++        return False
++    left_box, right_box = normalize_bbox(left_panel.get("bbox")), normalize_bbox(right_panel.get("bbox"))
++    children = right_panel.get("content")
++    if not left_box or not right_box or not isinstance(children, list) or len(children) != 2:
++        return False
++    if not (0 <= right_box[0] - left_box[2] <= 0.06 and abs(left_box[1] - right_box[1]) <= 0.015):
++        return False
++    lead = children[-1]
++    if lead.get("type") != right_panel["type"] + "_footnote" or not _caption_piece(lead):
++        return False
++    if lead.get("continues_from") or not _caption_continues(lead, tail):
++        return False
++    if not 0 <= lead["bbox"][1] - max(left_box[3], right_box[3]) <= 0.03:
++        return False
++    # The panel group must span the gutter and cover both caption columns.
++    a, b = lead["bbox"], tail["bbox"]
++    if not (
++        left_box[0] <= (a[0] + a[2]) / 2 and right_box[2] >= (b[0] + b[2]) / 2 and left_box[2] <= b[0] and right_box[0] <= a[2]
++    ):
++        return False
++    lead["type"] = right_panel["type"] + "_caption"
++    children.append(
++        {key: tail[key] for key in ("index", "bbox", "content")}
++        | {
++            "type": lead["type"],
++            "continues_from": {"page_idx": page_idx, "block_index": right_panel["index"], "child_index": 1},
++        }
++    )
++    return True
++
++
++def _attach_caption(page_idx: int, visual: Block, lead: Block) -> bool:
++    """Require a right-hand note already owned by this visual."""
++    if visual.get("type") not in _VISUAL or not isinstance(visual.get("content"), list) or not _unanchored(visual):
++        return False
++    parent = normalize_bbox(visual.get("bbox"))
++    box = lead["bbox"]
++    children = visual["content"]
++    if not parent or len(children) != 2 or not 0 <= box[1] - parent[3] <= 0.03:
++        return False
++    note = next((c for c in children if c.get("type") == visual["type"] + "_footnote"), None)
++    if not note or not _unanchored(note) or not normalize_bbox(note.get("bbox")):
++        return False
++    if not _continues_across(lead, note) or _text(lead).endswith((".", "!", "?", "。", "！", "？")):
++        return False
++    right = note["bbox"]
++    if parent[0] > box[0] + 0.02 or parent[2] < right[2] - 0.06 or right[3] > box[3] + 0.01:
++        return False
++    if not isinstance(visual.get("index"), int) or note.get("continues_from"):
++        return False
++    note_position = children.index(note)
++    caption_type = visual["type"] + "_caption"
++    note["type"] = caption_type
++    note["continues_from"] = {"page_idx": page_idx, "block_index": visual["index"], "child_index": note_position}
++    children.insert(note_position, {key: lead[key] for key in ("index", "bbox", "content")} | {"type": caption_type})
++    return True
++
++
++def repair_split_captions(page_idx: int, blocks: list[Block]) -> None:
++    previous_visual = None
++    for block in blocks:
++        if (
++            block.get("type") not in _VISUAL
++            or not isinstance(block.get("content"), list)
++            or not normalize_bbox(block.get("bbox"))
++        ):
++            previous_visual = None
++            continue
++        _join_caption_columns(page_idx, block, block)
++        if previous_visual is not None:
++            _join_caption_columns(page_idx, previous_visual, block)
++        previous_visual = block
++
++    for i in reversed(range(1, len(blocks))):
++        if _recover_caption_below_panels(page_idx, blocks, i):
++            del blocks[i]
++            continue
++        lead = blocks[i]
++        if lead.get("type") not in {"text", "paragraph_title"}:
++            continue
++        if not _caption_piece(lead) or not _FIGURE_LABEL.match(_text(lead)) or not isinstance(lead.get("index"), int):
++            continue
++        previous = blocks[i - 1]
++        if (
++            i + 1 < len(blocks)
++            and blocks[i + 1].get("type") == "text"
++            and _caption_piece(blocks[i + 1])
++            and _continues_across(lead, blocks[i + 1])
++        ):
++            continue
++        if lead["type"] == "text" and _attach_caption(page_idx, previous, lead):
++            del blocks[i]
++            continue
++
++        # A decomposed multi-panel figure has no single owner. Keep the legend as
++        # standalone prose and join only a styled, panel-labelled page ending.
++        if previous.get("type") != "text" or lead["bbox"][1] < 0.75 or not isinstance(lead["content"], list):
++            continue
++        pieces = blocks[i:]
++        if len(pieces) < 3 or not all(
++            p.get("type") == "text" and _caption_piece(p) and isinstance(p.get("index"), int) for p in pieces[1:]
++        ):
++            continue
++        if not _continues_across(lead, pieces[-1]):
++            continue
++        if not _starts_bold(lead) and not (lead["type"] == "paragraph_title" and _starts_bold(pieces[1])):
++            continue
++        if any(
++            abs(cur["bbox"][0] - lead["bbox"][0]) > 0.01 or not -0.003 <= cur["bbox"][1] - prev["bbox"][3] <= 0.006
++            for prev, cur in zip(pieces[:-2], pieces[1:-1])
++        ):
++            continue
++        if _text(pieces[-2]).endswith((".", "!", "?", "。", "！", "？")):
++            continue
++        if not re.search(r"\([A-Z]\)", _text(pieces[-1])):
++            continue
++        if len(set(re.findall(r"\([A-Z]\)", " ".join(_text(p) for p in pieces)))) < 3:
++            continue
++        if lead["type"] == "paragraph_title":
++            lead["type"] = "text"
++            lead.pop("level", None)
++            for span in lead["content"]:
++                if span.get("type") == "text" and not span.get("styles"):
++                    span["styles"] = ["bold"]
++        for piece in pieces:
++            piece["_paragraph_boundary"] = True
++            piece["_caption_fragment"] = True
++        for prev, cur in zip(pieces, pieces[1:]):
++            cur["continues_from"] = {"page_idx": page_idx, "block_index": prev["index"]}
++
++
++def is_figure_page(blocks: list[Block]) -> bool:
++    return all(b.get("type") in _MARGIN | _VISUAL for b in blocks) and any(
++        b.get("type") in _VISUAL and isinstance(b.get("content"), list) and _numbered_caption(b) for b in blocks
++    )
++
++
++def remove_panel_label(blocks: list[Block]) -> None:
++    """Only suppress a small interior label in a materialized panel on a multi-panel plate."""
++    content = [b for b in blocks if b.get("type") not in _MARGIN]
++    if len(content) < 3 or any(b.get("type") not in _VISUAL for b in content[:-2]):
++        return
++    title, panel = content[-2:]
++    if title.get("type") != "paragraph_title" or not _unanchored(title) or not 0 < len(_text(title)) <= 40:
++        return
++    if (
++        panel.get("type") not in _VISUAL
++        or not isinstance(panel.get("content"), list)
++        or not _materialized(panel)
++        or not _numbered_caption(panel)
++    ):
++        return
++    box, outer = normalize_bbox(title.get("bbox")), normalize_bbox(panel.get("bbox"))
++    if (
++        box
++        and outer
++        and outer[3] - outer[1] < 0.6
++        and box[2] - box[0] < 0.15
++        and box[3] - box[1] < 0.025
++        and outer[0] + 0.03 < box[0] < box[2] < outer[2] - 0.03
++        and outer[1] + 0.03 < box[1] < box[3] < outer[3] - 0.03
++    ):
++        blocks.remove(title)
++
++
++def _attach_side_table_captions(blocks: list[Block]) -> None:
++    """Recover a numbered side legend occupying the height of an uncaptioned table."""
++    for i in reversed(range(1, len(blocks))):
++        table, note = blocks[i - 1 : i + 1]
++        if table.get("type") != "table" or note.get("type") != "text":
++            continue
++        children = table.get("content")
++        if not isinstance(children, list) or len(children) != 1 or children[0].get("type") != "table_body":
++            continue
++        if not isinstance(note.get("index"), int) or not _caption_piece(note) or note.get("continues_from"):
++            continue
++        a, b = normalize_bbox(table.get("bbox")), note["bbox"]
++        if not a or not (0 <= b[0] - a[2] <= 0.015 and abs(a[1] - b[1]) <= 0.01 and abs(a[3] - b[3]) <= 0.015):
++            continue
++        if b[2] - b[0] > a[2] - a[0] or not re.match(r"^Table\s+\d+[a-z]?\s*[:|]\s*\S", _text(note), re.IGNORECASE):
++            continue
++        children.append({key: note[key] for key in ("index", "bbox", "content")} | {"type": "table_caption"})
++        del blocks[i]
++
++
++def repair_pdf_layout(pages: list[dict[str, Any]]) -> set[int]:
++    eligible = [page for page in pages if not any("_pdf_structure" in b for b in page["blocks"])]
++    restore_running_heads(eligible)
++    figure_pages = set()
++    for page in eligible:
++        blocks = page["blocks"]
++        _attach_side_table_captions(blocks)
++        if not any(b.get("type") in _VISUAL for b in blocks):
++            continue
++        remove_duplicate_crops(blocks)
++        repair_split_captions(page["page_idx"], blocks)
++        remove_panel_label(blocks)
++        if is_figure_page(blocks):
++            figure_pages.add(page["page_idx"])
++    return figure_pages
+diff --git a/src/docvortex/postprocess/pdf_footnotes.py b/src/docvortex/postprocess/pdf_footnotes.py
+new file mode 100644
+index 0000000..1d9e18a
+--- /dev/null
++++ b/src/docvortex/postprocess/pdf_footnotes.py
+@@ -0,0 +1,39 @@
++"""Detect continuation between already classified PDF page footnotes."""
++
++from __future__ import annotations
++
++import re
++from typing import Any
++
++from ..content.spans import inline_span_plain_text
++from ..geometry import normalize_bbox
++from ..schema import BlockType
++
++_NOTE_MARKER = re.compile(r"^(?:[\d*†‡§¶]|\[|\(|[a-z][.)]\s)")
++_SENTENCE_END = (".", "!", "?", "。", "！", "？", "…")
++
++
++def link_page_footnotes(pages: list[dict[str, Any]]) -> None:
++    """Compare the last note on one page with the first note on the next."""
++    notes_by_page = {
++        page["page_idx"]: [b for b in page["blocks"] if b.get("type") == BlockType.PAGE_FOOTNOTE] for page in pages
++    }
++    for page_idx, notes in notes_by_page.items():
++        previous_notes = notes_by_page.get(page_idx - 1)
++        if not notes or not previous_notes:
++            continue
++        lead, tail = previous_notes[-1], notes[0]
++        if tail.get("anchor") or "_pdf_structure" in lead or "_pdf_structure" in tail:
++            continue
++        a, b = normalize_bbox(lead.get("bbox")), normalize_bbox(tail.get("bbox"))
++        if not a or not b or min(a[1], b[1]) < 0.72:
++            continue
++        if abs(a[0] - b[0]) > 0.02 or abs(a[2] - b[2]) > 0.04:
++            continue
++        start = inline_span_plain_text(lead["content"]).strip()
++        end = inline_span_plain_text(tail["content"]).strip()
++        if len(start) < 12 or start.rstrip("\u201d\u2019\"'").endswith(_SENTENCE_END):
++            continue
++        if not end[:1].islower() or _NOTE_MARKER.match(end):
++            continue
++        tail["continues_from"] = {"page_idx": page_idx - 1, "block_index": lead["index"]}
+diff --git a/tests/unittest/test_fragment_continuation.py b/tests/unittest/test_fragment_continuation.py
+new file mode 100644
+index 0000000..d54c621
+--- /dev/null
++++ b/tests/unittest/test_fragment_continuation.py
+@@ -0,0 +1,244 @@
++from copy import deepcopy
++from io import BytesIO
++from typing import Any
++from zipfile import ZipFile
++
++import pytest
++from _span_test_utils import inline as spans
++from docx import Document
++from pypdf import PdfReader
++
++from docvortex.postprocess.document import model_json_to_middle_json
++from docvortex.render import (
++    PdfLayout,
++    RenderMode,
++    render_docx,
++    render_epub,
++    render_html,
++    render_latex,
++    render_markdown,
++    render_pdf,
++    render_structured_content,
++)
++from docvortex.render._internal.common.planner import build_render_plan
++from docvortex.schema import MiddleJson, ModelJson
++
++_METADATA = {"file_suffix": "pdf", "producer": {"name": "docvortex", "version": "test"}}
++
++
++def _block(kind: str, index: int, box: list[float], text: str) -> dict[str, Any]:
++    return {"type": kind, "index": index, "bbox": box, "content": spans(text)}
++
++
++@pytest.mark.parametrize("panels", [1, 2])
++def test_caption_round_trip_and_source_trace(panels: int) -> None:
++    left = [0.06, 0.7, 0.49, 0.76]
++    right = [0.51, 0.7, 0.94, 0.75]
++    body = {"type": "chart_body", "content": "", "index": 0, "bbox": [0.06, 0.1, 0.94, 0.69], "image_path": "left.png"}
++    chart = {"type": "chart", "index": 0, "bbox": body["bbox"], "content": [body]}
++    first = _block("chart_caption", 1, left, "Fig. 1 | Extraction")
++    first["content"][0]["styles"] = ["bold"]
++    chart["content"].append(first)
++    charts = [chart]
++    if panels == 2:
++        body["bbox"] = chart["bbox"] = [0.06, 0.1, 0.48, 0.69]
++        box = [0.52, 0.1, 0.94, 0.69]
++        charts.append(
++            {"type": "chart", "index": 2, "bbox": box, "content": [dict(body, index=2, bbox=box, image_path="right.png")]}
++        )
++    tail = _block("chart_caption", 3, right, "and setup.")
++    tail["continues_from"] = {"page_idx": 0, "block_index": 0, "child_index": 1}
++    charts[-1]["content"].append(tail)
++    doc = MiddleJson(pages=[{"page_idx": 0, "blocks": charts}], metadata=_METADATA, is_full_document=True)
++    assert MiddleJson.from_json(doc.to_json()) == doc
++    md = render_markdown(doc)
++    assert "**Fig. 1 | Extraction** and setup." in md
++    assert md.index("right.png" if panels == 2 else "left.png") < md.index("Fig. 1")
++    plan = build_render_plan(doc, include_source_map=True)[0]
++    refs = plan[-1].sources.children[-1].refs
++    assert [ref.bbox for ref in refs] == [tuple(left), tuple(right)]
++    assert [ref.block_index for ref in refs] == [0, 2 if panels == 2 else 0]
++    html = render_html(doc, include_source_map=True)
++    assert "data-docvortex-sources=" in html
++    assert "and setup." in html
++    blocks = render_structured_content(doc)["pages"][0]["blocks"]
++    assert blocks[0]["captions"][0]["bbox"] == left
++    assert blocks[-1]["captions"][-1]["continues_from"] == tail["continues_from"]
++    assert doc.to_dict()["pages"][0]["blocks"] == charts
++
++
++@pytest.mark.parametrize("case", ["continue", "full_stop", "marker", "gap", "different_column", "anchor"])
++def test_page_notes_follow_their_own_reading_order(case: str) -> None:
++    first = _block("page_footnote", 1, [0.1, 0.84, 0.9, 0.91], "1 The data were collected from")
++    second = _block("page_footnote", 1, [0.1, 0.79, 0.9, 0.83], "three study sites.")
++    if case == "full_stop":
++        first["content"] = spans("1 Collection was completed.")
++    elif case == "marker":
++        second["content"] = spans("b) three study sites.")
++    elif case == "different_column":
++        second["bbox"] = [0.5, 0.79, 0.9, 0.83]
++    elif case == "anchor":
++        second["anchor"] = "note-2"
++    model = ModelJson(
++        metadata=_METADATA,
++        page_index_map=[0, 2] if case == "gap" else [],
++        pages=[
++            [_block("text", 0, [0.1, 0.6, 0.9, 0.8], "Body paragraph"), first],
++            [_block("text", 0, [0.1, 0.2, 0.9, 0.3], "continues here."), second],
++        ],
++    )
++    doc = model_json_to_middle_json(model)
++    tail = doc.pages[1].blocks[1]
++    assert bool(tail.continues_from) == (case == "continue")
++    if case == "continue":
++        assert "1 The data were collected from three study sites." in render_markdown(doc)
++        assert "1 The data were collected from three study sites." not in render_markdown(doc, mode=RenderMode.FULL)
++        note = build_render_plan(doc, include_source_map=True)[0][1]
++        assert [ref.page_idx for ref in note.sources.refs] == [0, 1]
++    assert len(doc.pages[1].blocks) == 2
++
++
++@pytest.mark.parametrize("invalid", ["missing", "forward", "wrong_role", "branch"])
++def test_invalid_fragment_links_are_rejected(invalid: str) -> None:
++    lead = _block("text", 0, [0.1, 0.1, 0.9, 0.2], "Lead")
++    tail = _block("text", 1, [0.1, 0.2, 0.9, 0.3], "tail")
++    tail["continues_from"] = {"page_idx": 0, "block_index": 0}
++    blocks = [lead, tail]
++    if invalid == "missing":
++        tail["continues_from"]["block_index"] = 3
++    elif invalid == "forward":
++        tail["continues_from"]["block_index"] = 1
++    elif invalid == "wrong_role":
++        lead["type"] = "page_footnote"
++    else:
++        blocks.append(dict(deepcopy(tail), index=2))
++    with pytest.raises(ValueError, match="continues_from"):
++        MiddleJson(pages=[{"page_idx": 0, "blocks": blocks}], metadata=_METADATA, is_full_document=True)
++
++
++def test_exported_notes_reflow_or_keep_physical_pages() -> None:
++    first = _block("page_footnote", 0, [0.1, 0.84, 0.9, 0.91], "The notes include")
++    second = _block("page_footnote", 0, [0.1, 0.79, 0.9, 0.83], "three study sites.")
++    layout = {
++        "version": 1,
++        "pages": [{"page_idx": i, "width_pt": 612, "height_pt": 792} for i in range(2)],
++    }
++    doc = model_json_to_middle_json(
++        ModelJson(metadata=_METADATA, page_index_map=[], pages=[[first], [second]], extensions={"docvortex_layout": layout})
++    )
++    original = doc.to_dict()
++    combined = "The notes include three study sites."
++    assert combined in render_latex(doc)
++    assert any(paragraph.text == combined for paragraph in Document(BytesIO(render_docx(doc))).paragraphs)
++    with ZipFile(BytesIO(render_epub(doc))) as book:
++        assert any(combined in book.read(name).decode() for name in book.namelist() if name.endswith(".xhtml"))
++    reflow = PdfReader(BytesIO(render_pdf(doc, layout=PdfLayout.REFLOW)))
++    assert combined in reflow.pages[0].extract_text()
++    physical = PdfReader(BytesIO(render_pdf(doc, layout=PdfLayout.ORIGINAL)))
++    assert len(physical.pages) == 2
++    assert "The notes include" in physical.pages[0].extract_text()
++    assert "three study sites." in physical.pages[1].extract_text()
++    assert doc.to_dict() == original
++
++
++def test_numbered_caption_rejoins_a_split_proper_name() -> None:
++    model = ModelJson(
++        metadata=_METADATA,
++        page_index_map=[],
++        pages=[
++            [
++                {"type": "image", "bbox": [0.19, 0.06, 0.80, 0.43], "content": ""},
++                _block("caption", 1, [0.08, 0.45, 0.49, 0.49], "Fig. 4 Radar chart comparing ExampleTool. Example-"),
++                _block("caption", 2, [0.51, 0.45, 0.92, 0.48], "Tool occupies the outermost layer"),
++            ]
++        ],
++    )
++    doc = model_json_to_middle_json(model)
++    caption = next(b for b in doc.pages[0].blocks if b.type == "image").content[-1]
++    assert caption.content[0].content == "Tool occupies the outermost layer"
++    assert caption.continues_from.child_index == 1
++    assert "ExampleTool occupies the outermost layer" in render_markdown(doc)
++
++
++@pytest.mark.parametrize("scenario", ["caption", "prose", "misaligned", "finished", "anchored", "one_column"])
++def test_caption_under_aligned_panels_is_recovered_before_body_merge(scenario: str) -> None:
++    support = [0.26, 0.067, 0.447, 0.184]
++    if scenario == "misaligned":
++        support[1] = 0.106
++    if scenario == "one_column":
++        support[0] = 0.34
++    chart = {"type": "chart", "bbox": [0.46, 0.067, 0.739, 0.204], "content": ""}
++    lead = _block("footnote", 2, [0.08, 0.213, 0.49, 0.267], "Fig. 6 Distribution of time. These are the two")
++    tail = _block("text", 3, [0.508, 0.214, 0.918, 0.255], "most time-consuming stages.")
++    if scenario == "prose":
++        lead["content"] = spans("Note. Two stages are shown")
++    if scenario == "finished":
++        lead["content"] = spans("Fig. 6 Distribution of time.")
++    if scenario == "anchored":
++        tail["anchor"] = "separate"
++    model = ModelJson(
++        metadata=_METADATA,
++        page_index_map=[],
++        pages=[
++            [_block("text", 0, [0.507, 0.365, 0.92, 0.62], "The report contains incomplete examples")],
++            [
++                dict(chart, bbox=support),
++                chart,
++                lead,
++                tail,
++                _block("text", 4, [0.079, 0.292, 0.489, 0.341], "(31%), requiring stronger validation."),
++            ],
++        ],
++    )
++    doc = model_json_to_middle_json(model)
++    middle = doc.pages[1].blocks
++    if scenario == "caption":
++        owner = next(b for b in middle if b.type == "chart" and b.index == 1)
++        fragments = owner.content[-2:]
++        assert [b.type for b in fragments] == ["chart_caption", "chart_caption"]
++        assert fragments[-1].continues_from.child_index == 1
++        assert [b.bbox for b in fragments] == [tuple(lead["bbox"]), tuple(tail["bbox"])]
++        assert not any(b.type == "text" and b.index == 3 for b in middle)
++        assert "the two most time-consuming stages." in render_markdown(doc)
++    else:
++        assert any(b.type == "text" and b.index == 3 for b in middle)
++
++
++@pytest.mark.parametrize(
++    "tail,linked", [("Template Rendering). More details", True), ("Other details", False), ("Figure 3: Another chart", False)]
++)
++def test_caption_parenthesis_crosses_columns(tail: str, linked: bool) -> None:
++    model = ModelJson(
++        metadata=_METADATA,
++        page_index_map=[],
++        pages=[
++            [
++                {"type": "image", "bbox": [0.1, 0.1, 0.9, 0.7], "content": ""},
++                _block("caption", 1, [0.08, 0.71, 0.49, 0.76], "Fig. 2 Pipeline (Stage 7:"),
++                _block("caption", 2, [0.51, 0.71, 0.92, 0.76], tail),
++            ]
++        ],
++    )
++    doc = model_json_to_middle_json(model)
++    assert bool(doc.pages[0].blocks[0].content[-1].continues_from) == linked
++    if linked:
++        assert "Stage 7: Template Rendering)" in render_markdown(doc)
++
++
++@pytest.mark.parametrize("label,attached", [("Table 4: Ratings.", True), ("Table 4 shows ratings.", False)])
++def test_side_table_legend(label: str, attached: bool) -> None:
++    model = ModelJson(
++        metadata=_METADATA,
++        page_index_map=[],
++        pages=[
++            [
++                {"type": "table", "bbox": [0.51, 0.36, 0.71, 0.46], "content": "<table><tr><td>A</td></tr></table>"},
++                _block("text", 1, [0.72, 0.36, 0.88, 0.46], label),
++            ]
++        ],
++    )
++    doc = model_json_to_middle_json(model)
++    blocks = doc.pages[0].blocks
++    assert (len(blocks) == 1) == attached
++    if attached:
++        assert blocks[0].content[-1].type == "table_caption"

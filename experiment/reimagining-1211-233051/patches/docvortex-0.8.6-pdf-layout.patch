@@ -1,0 +1,282 @@
+diff --git a/src/docvortex/postprocess/paragraphs.py b/src/docvortex/postprocess/paragraphs.py
+index e818224..6028cca 100644
+--- a/src/docvortex/postprocess/paragraphs.py
++++ b/src/docvortex/postprocess/paragraphs.py
+@@ -6,6 +6,7 @@ from statistics import median
+ from typing import Any, TypeAlias
+ 
+ from ..content.spans import inline_span_plain_text
++from .pdf_figures import normalize_figure_page, restore_running_heads
+ from ..schema import MERGE_TRANSPARENT_BLOCK_TYPES, BlockType
+ 
+ # 可信缩进与续排几何只放宽普通句末符，括号、引号、冒号和分号继续作为边界。
+@@ -41,6 +42,9 @@ OrderedBlock: TypeAlias = tuple[int, int, BlockDict]
+ 
+ def merge_para_text_blocks(pages: list[dict[str, Any]]) -> None:
+     """按页面阅读顺序给可延续的文本或参考文献列表写入 continues_prev 标记。"""
++    eligible_pages = [page for page in pages if isinstance(page.get("page_idx"), int) and isinstance(page.get("blocks"), list)]
++    restore_running_heads(eligible_pages)
++    figure_pages = {page["page_idx"] for page in eligible_pages if normalize_figure_page(page["blocks"])}
+     ordered_blocks: list[OrderedBlock] = []
+     page_has_indented_body_paragraph: dict[int, bool] = {}
+     for page_info in pages:
+@@ -88,6 +92,16 @@ def merge_para_text_blocks(pages: list[dict[str, Any]]) -> None:
+             if "_pdf_structure" in previous_text_block:
+                 continue
+             if not _is_same_or_consecutive_page(current_page_idx, previous_page_idx):
++                gap = range(previous_page_idx + 1, current_page_idx)
++                if (
++                    current_type == BlockType.TEXT
++                    and gap
++                    and all(idx in figure_pages for idx in gap)
++                    and previous_text_block.get("type") == BlockType.TEXT
++                    and roots[(previous_page_idx, previous_order_idx)] is previous_text_block
++                    and can_auto_merge_text_blocks(current_block, previous_text_block)
++                ):
++                    current_block["continues_prev"] = True
+                 continue
+             # 列表末项必须经过完整正文判据，不能由参考条目侧车绕过句末或几何屏障。
+             previous_is_list_tail = roots[(previous_page_idx, previous_order_idx)].get("type") == BlockType.LIST
+diff --git a/tests/unittest/test_postprocess_paragraphs.py b/tests/unittest/test_postprocess_paragraphs.py
+index 844bf6f..eb815e2 100644
+--- a/tests/unittest/test_postprocess_paragraphs.py
++++ b/tests/unittest/test_postprocess_paragraphs.py
+@@ -1383,3 +1383,73 @@ def test_page_indentation_does_not_join_unrelated_layout_regions(layout: str, pr
+         current["content"] = _inline(inline_text(current["content"]).lower())
+     merge_para_text_blocks([{"page_idx": 0, "blocks": [previous, current, witness]}])
+     assert not current.get("continues_prev", False)
++
++
++def test_figure_page_allows_only_supported_body_continuation() -> None:
++    previous, current = _horizontal_pair()
++    image = {
++        "index": 0,
++        "type": "image",
++        "bbox": [0.1, 0.1, 0.9, 0.8],
++        "content": [
++            {"type": "image_body", "index": 0, "content": ""},
++            {"type": "image_caption", "index": 1, "content": _inline("Fig. 1. Results")},
++        ],
++    }
++    for page_id, ending, expected in [(1, "continues", True), (1, "finished.", False), (3, "continues", False)]:
++        pages = [
++            {"page_idx": 0, "blocks": [deepcopy(previous)]},
++            {"page_idx": page_id, "blocks": [deepcopy(image)]},
++            {"page_idx": page_id + 1, "blocks": [deepcopy(current)]},
++        ]
++        pages[0]["blocks"][0]["content"] = _inline(ending)
++        merge_para_text_blocks(pages)
++        assert bool(pages[-1]["blocks"][0].get("continues_prev")) is expected
++
++
++def test_running_head_requires_repeated_margin_evidence() -> None:
++    def head(kind: str, y: float) -> dict:
++        return {"type": kind, "index": 0, "bbox": [0.06, y, 0.15, y + 0.02], "content": _inline("Article")}
++
++    pages = [
++        {"page_idx": i, "blocks": [head(kind, y)]}
++        for i, kind, y in [
++            (0, "header", 0.03),
++            (2, "header", 0.031),
++            (4, "paragraph_title", 0.032),
++            (6, "paragraph_title", 0.2),
++        ]
++    ]
++    merge_para_text_blocks(pages)
++    assert [p["blocks"][0]["type"] for p in pages] == ["header", "header", "header", "paragraph_title"]
++
++
++def test_chart_crop_deduplication_requires_materialized_covering_chart() -> None:
++    from docvortex.postprocess.pdf_figures import normalize_figure_page
++
++    image = {
++        "type": "image",
++        "bbox": [0.1, 0.1, 0.9, 0.3],
++        "content": [{"type": "image_body", "content": "", "image_path": "upper.jpg"}],
++    }
++    chart = {"type": "chart", "bbox": [0.1, 0.1, 0.9, 0.6], "content": [{"type": "chart_body", "content": ""}]}
++    blocks = [image, chart]
++    normalize_figure_page(blocks)
++    assert blocks == [image, chart]
++    chart["content"][0]["image_path"] = "whole.jpg"
++    normalize_figure_page(blocks)
++    assert blocks == [chart]
++
++
++def test_caption_continuation_moves_after_its_lead_with_styles() -> None:
++    from docvortex.postprocess.pdf_figures import normalize_figure_page
++
++    note = {"type": "image_footnote", "bbox": [0.51, 0.7, 0.94, 0.75], "content": _inline("continues here.")}
++    figure = {"type": "image", "bbox": [0.06, 0.1, 0.94, 0.69], "content": [{"type": "image_body", "content": ""}, note]}
++    lead = {"index": 2, "type": "text", "bbox": [0.06, 0.7, 0.49, 0.76], "content": _inline("Fig. 1 | Evidence")}
++    blocks = [figure, lead]
++    assert normalize_figure_page(blocks)
++    assert blocks == [figure]
++    caption = figure["content"][-1]
++    assert caption["type"] == "image_caption"
++    assert inline_text(caption["content"]) == "Fig. 1 | Evidence continues here."
+diff --git a/src/docvortex/postprocess/pdf_figures.py b/src/docvortex/postprocess/pdf_figures.py
+new file mode 100644
+index 0000000..eb78855
+--- /dev/null
++++ b/src/docvortex/postprocess/pdf_figures.py
+@@ -0,0 +1,159 @@
++"""Document-level evidence for running heads and figure pages in PDF results."""
++
++from __future__ import annotations
++
++import re
++from collections import defaultdict
++from typing import Any
++
++from ..content.inline import join_inline_spans
++from ..content.spans import inline_span_plain_text
++from ..geometry import calculate_overlap_area_in_bbox1_area_ratio as coverage
++from ..schema import parse_inline_spans
++
++Block = dict[str, Any]
++_FIGURE_LABEL = re.compile(r"^(?:Extended Data |Supplementary )?Fig(?:ure)?\.?\s+\d+[a-z]?\s*[|:.]", re.I)
++_MARGIN = {"header", "footer", "page_number", "page_footnote", "aside_text"}
++
++
++def _text(block: Block) -> str:
++    content = block.get("content", "")
++    return (inline_span_plain_text(content) if isinstance(content, list) else str(content)).strip()
++
++
++def restore_running_heads(pages: list[Block]) -> None:
++    groups = defaultdict(list)
++    for page in pages:
++        for block in page.get("blocks") or []:
++            if not isinstance(block, dict):
++                continue
++            box = block.get("bbox")
++            if (
++                block.get("type") in {"header", "paragraph_title", "text"}
++                and not block.get("anchor")
++                and "_pdf_structure" not in block
++                and isinstance(box, (list, tuple))
++                and len(box) == 4
++                and box[3] <= 0.08
++            ):
++                text = " ".join(_text(block).casefold().split())
++                if 0 < len(text) <= 80:
++                    groups[text].append((page["page_idx"], block))
++    for members in groups.values():
++        anchors = [(i, b["bbox"]) for i, b in members if b["type"] == "header"]
++        for page_idx, block in members:
++            if block["type"] == "header":
++                continue
++            box = block["bbox"]
++            matching_pages = {i for i, a in anchors if i != page_idx and max(abs(x - y) for x, y in zip(a, box)) < 0.009}
++            if len(matching_pages) >= 2:
++                block["type"] = "header"
++                block.pop("level", None)
++                block.pop("lines", None)
++
++
++def _repair_caption(blocks: list[Block], start: int, visual: Block) -> None:
++    first = blocks[start]
++    box = first["bbox"]
++    if not 0 <= box[1] - visual["bbox"][3] <= 0.09:
++        return
++    if first.get("anchor") or "_pdf_structure" in first:
++        return
++    pieces = [first]
++    for block in blocks[start + 1 :]:
++        if block["type"] != "text" or not block.get("bbox") or block.get("anchor") or "_pdf_structure" in block:
++            break
++        prev, cur = pieces[-1]["bbox"], block["bbox"]
++        below = abs(cur[0] - prev[0]) < 0.01 and -0.003 <= cur[1] - prev[3] <= 0.006
++        across = 0 <= cur[0] - max(p["bbox"][2] for p in pieces) <= 0.06 and abs(cur[1] - box[1]) <= 0.006
++        if not (below or across) or _FIGURE_LABEL.match(_text(block)) or (across and not _text(block)[:1].islower()):
++            break
++        pieces.append(block)
++    side_notes = [
++        c
++        for c in visual["content"]
++        if c["type"].endswith("_footnote")
++        and c.get("bbox")
++        and 0 <= c["bbox"][0] - box[2] <= 0.06
++        and abs(c["bbox"][1] - box[1]) <= 0.006
++        and _text(c)[:1].islower()
++    ]
++    # An independent paragraph below a figure may start with a figure reference.
++    # Require evidence that a caption crosses columns before changing its owner.
++    crosses_columns = pieces[-1]["bbox"][0] > box[2] or bool(side_notes)
++    if not crosses_columns or len(side_notes) > 1:
++        return
++    del blocks[start : start + len(pieces)]
++    for note in side_notes:
++        visual["content"].remove(note)
++    pieces.extend(side_notes)
++    coords = [p["bbox"] for p in pieces]
++    spans = join_inline_spans(
++        parse_inline_spans(p["content"] if isinstance(p["content"], list) else [{"type": "text", "content": p["content"]}])
++        for p in pieces
++    )
++    visual["content"].append(
++        dict(
++            type=visual["type"] + "_caption",
++            index=first["index"],
++            bbox=[min(b[0] for b in coords), min(b[1] for b in coords), max(b[2] for b in coords), max(b[3] for b in coords)],
++            content=[s.model_dump(exclude_defaults=True) | {"type": s.type} for s in spans],
++        )
++    )
++
++
++def normalize_figure_page(blocks: list[Block]) -> bool:
++    visuals = [
++        b
++        for b in blocks
++        if isinstance(b, dict) and b.get("type") in {"image", "chart"} and b.get("bbox") and isinstance(b.get("content"), list)
++    ]
++    if not visuals:
++        return False
++    for b in visuals:
++        if b["type"] == "image" and len(b["content"]) == 1 and not b["content"][0].get("content"):
++            box = b["bbox"]
++            if any(
++                c["type"] == "chart"
++                and any(
++                    child.get("image_base64") or child.get("image_path")
++                    for child in c["content"]
++                    if child["type"] == "chart_body"
++                )
++                and abs(c["bbox"][1] - box[1]) < 0.006
++                and abs(c["bbox"][0] - box[0]) < 0.01
++                and abs(c["bbox"][2] - box[2]) < 0.01
++                and coverage(box, c["bbox"]) >= 0.98
++                and c["bbox"][3] > box[3]
++                for c in visuals
++            ):
++                blocks.remove(b)
++    for i in range(len(blocks) - 1, -1, -1):
++        b = blocks[i]
++        if b["type"] == "text" and b.get("bbox") and _FIGURE_LABEL.match(_text(b)):
++            parent = next((v for v in reversed(blocks[:i]) if v in visuals), None)
++            if parent and not any(c["type"].endswith("_caption") for c in parent["content"]):
++                _repair_caption(blocks, i, parent)
++    if not any(c["type"].endswith("_caption") for v in visuals for c in v["content"]):
++        return False
++    titles = []
++    for block in blocks:
++        if block["type"] in _MARGIN | {"image", "chart"}:
++            continue
++        if (
++            block["type"] == "paragraph_title"
++            and block.get("bbox")
++            and not block.get("anchor")
++            and "_pdf_structure" not in block
++            and len(_text(block)) <= 80
++            and any(
++                coverage(block["bbox"], v["bbox"]) >= 0.99 and any(child["type"].endswith("_caption") for child in v["content"])
++                for v in visuals
++            )
++        ):
++            titles.append(block)
++        else:
++            return False
++    for block in titles:
++        blocks.remove(block)
++    return True
