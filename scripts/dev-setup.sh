@@ -163,7 +163,7 @@ else
   fi
   if ! command -v rustc >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1; then
     echo "ERROR: rustc/cargo not found in PATH, so editable DocVortex install from $DOCVORTEX_DIR cannot build the native extension." >&2
-    echo "Pass --wheel <path> (e.g. experiment/review/docvortex-0.8.6+mineru.8-cp311-abi3-win_amd64.whl) or --from-manifest." >&2
+    echo "Pass --wheel <path> or --from-manifest." >&2
     exit 1
   fi
   DOCVORTEX_NAT="$(native_path "$DOCVORTEX_DIR")"

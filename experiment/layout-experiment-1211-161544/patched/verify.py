@@ -1,6 +1,8 @@
 import sys,zipfile
 from pathlib import Path
+import os
 out=Path(__file__).parent
+out = Path(os.environ.get("MINERU_CASE_OUTPUT", out))
 if __name__=="__main__":
     sys.path.insert(0,str(Path.cwd()))
     from mineru.kit.main import main
@@ -14,7 +16,9 @@ if __name__=="__main__":
                     main()
                 except SystemExit as exc:
                     if exc.code: raise
-                with zipfile.ZipFile(archive) as z,zipfile.ZipFile(out.parent/name/"candidate.zip") as expected:
+                with zipfile.ZipFile(archive) as z,zipfile.ZipFile(Path(__file__).parent.parent/name/"candidate.zip") as expected:
                     md=z.read("markdown.md")
                     target=b"Various methods are available" if doc=="relief" else b"strengths and weaknesses and external analyses"
-                    print("VERIFIED",name,target in md,md==expected.read("markdown.md"),flush=True)
+                    if target not in md or md != expected.read("markdown.md"):
+                        raise AssertionError(f"{name}: missing text or Markdown differs from baseline")
+                    print("VERIFIED", name, flush=True)

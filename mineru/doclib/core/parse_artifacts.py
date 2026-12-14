@@ -32,9 +32,13 @@ if TYPE_CHECKING:
     from docvortex.document.image_pagination import ImagePaginationPlan
 
 
+# Bump only when reusing existing parsed pages would change the result.
+PROCESSING_REVISION = 1
+
+
 def parse_artifact_directory(data_dir: str, sha256: str, tier: Tier) -> str:
     """统一解析批次目录，供任务写出、内容读取和后台压缩使用。"""
-    return os.path.join(os.path.expanduser(data_dir), "parsed", sha256[:2], sha256, tier)
+    return os.path.join(os.path.expanduser(data_dir), "parsed", sha256[:2], sha256, tier, f"processing-{PROCESSING_REVISION}")
 
 
 def parse_batch_json_path(data_dir: str, sha256: str, tier: Tier, page_range: str, done_at: int | None = 0) -> str:
@@ -215,6 +219,10 @@ def load_pages_from_done_batches(
     for row in reversed(done_rows):
         fpath = parse_batch_json_path(data_dir, sha256, tier, row["page_range"], row["done_at"])
         if not os.path.isfile(fpath):
+            path = Path(fpath)
+            tier_dir = path.parent.parent
+            if (tier_dir / path.name).is_file() or any(tier_dir.glob(f"processing-*/{path.name}")):
+                stale_page_numbers.update(parse_page_range_set(row["page_range"]))
             continue
         try:
             saved = read_batch_plan(fpath, sha256, row.get("pagination_plan_sha256"))

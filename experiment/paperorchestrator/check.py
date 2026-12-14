@@ -4,7 +4,9 @@ import sys
 import zipfile
 from pathlib import Path
 
+import os
 root = Path(__file__).resolve().parent
+root = Path(os.environ.get("MINERU_CASE_OUTPUT", root))
 
 
 def check(doc, md, trace):
@@ -38,7 +40,7 @@ def cli_checks():
     for tier, mode in [("standard", "txt"), ("standard", "ocr"), ("advanced", "ocr")]:
         label = f"after-{tier}-{mode}"
         with (root / f"{label}.log").open("wb") as log:
-            subprocess.run([sys.executable, "-X", "utf8", str(root / "parse.py"), tier, mode, "after"], stdout=log, stderr=subprocess.STDOUT, check=True)
+            subprocess.run([sys.executable, "-X", "utf8", str(Path(__file__).with_name("parse.py")), tier, mode, "after"], stdout=log, stderr=subprocess.STDOUT, check=True)
         with zipfile.ZipFile(root / f"{label}.zip") as z:
             doc = json.loads(z.read("middle_json.json"))
             assert doc["extensions"]["mineru"] == {"tier": tier, "parse_mode": mode}

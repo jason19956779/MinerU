@@ -126,6 +126,10 @@ for c in "${CASES[@]}"; do
   esac
 done
 
+if [[ $(printf '%s\n' "${EXPANDED_CASES[@]}" | sort -u | wc -l) -ne ${#EXPANDED_CASES[@]} ]]; then
+  echo "ERROR: duplicate regression case" >&2
+  exit 2
+fi
 if [ "${#EXPANDED_CASES[@]}" -eq 0 ]; then
   echo "ERROR: Zero regression cases selected." >&2
   exit 1
@@ -140,6 +144,7 @@ else
   exit 1
 fi
 
+[[ "$RUN_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid run ID" >&2; exit 2; }
 RUN_DIR="$OUT_DIR/$RUN_ID"
 if [ -e "$RUN_DIR" ]; then
   echo "ERROR: Refusing to overwrite existing run directory: $RUN_DIR" >&2
@@ -151,7 +156,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-mkdir -p "$RUN_DIR"
+mkdir -p "$OUT_DIR"
+mkdir "$RUN_DIR"
+export PYTHONOPTIMIZE=0
 REPO_ROOT_NAT="$(native_path "$REPO_ROOT")"
 RUN_DIR_NAT="$(native_path "$RUN_DIR")"
 VENV_PYTHON_NAT="$(native_path "$VENV_PYTHON")"
@@ -160,10 +167,11 @@ MINERU_COMMIT="$(git -C "$REPO_ROOT_NAT" rev-parse HEAD)"
 MINERU_BRANCH="$(git -C "$REPO_ROOT_NAT" branch --show-current || echo DETACHED)"
 MINERU_DIRTY=0
 PATCH_FILE=""
-if [ -n "$(git -C "$REPO_ROOT_NAT" status --porcelain --untracked-files=no)" ]; then
+if [ -n "$(git -C "$REPO_ROOT_NAT" status --porcelain)" ]; then
   MINERU_DIRTY=1
   PATCH_FILE="mineru.patch"
-  git -C "$REPO_ROOT_NAT" diff > "$RUN_DIR/mineru.patch"
+  git -C "$REPO_ROOT_NAT" diff --binary HEAD > "$RUN_DIR/mineru.patch"
+  git -C "$REPO_ROOT_NAT" ls-files --others --exclude-standard > "$RUN_DIR/untracked.txt"
 fi
 
 SIBLING_DOCVORTEX="$(cd -- "$REPO_ROOT/.." && pwd -P)/DocVortex"
@@ -225,6 +233,8 @@ run_case() {
   local pdf_glob=""
   local notes=""
 
+  mkdir "$RUN_DIR/$case_id"
+  export MINERU_CASE_OUTPUT="$RUN_DIR_NAT/$case_id"
   case "$case_id" in
     semantic-unit)
       cmd_str="pytest -o addopts='' --strict-markers -q tests/unittest/test_docvortex_protocol.py tests/unittest/test_docvortex_routing.py tests/unittest/test_pdf_adjacent_captions.py tests/unittest/test_pdf_page_note_types.py tests/unittest/test_pdf_inline_vlm_window.py tests/unittest/test_content_list_render.py tests/unittest/test_content_list_v2_render.py"
@@ -271,8 +281,8 @@ run_case() {
         notes="Missing required local withheld input PDF matching PaperOrchestrator*.pdf"
         printf '%s\n' "$notes" > "$log_abs"
       else
-        cmd_str="python -X utf8 experiment/paperorchestrator/check.py"
-        (cd "$REPO_ROOT" && "$VENV_PYTHON" -X utf8 experiment/paperorchestrator/check.py) > "$log_abs" 2>&1 || rc=$?
+        cmd_str="python -X utf8 experiment/paperorchestrator/check.py cli"
+        (cd "$REPO_ROOT" && "$VENV_PYTHON" -X utf8 experiment/paperorchestrator/check.py cli) > "$log_abs" 2>&1 || rc=$?
         EXECUTED=$((EXECUTED + 1))
       fi
       ;;
@@ -309,7 +319,6 @@ FINISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$VENV_PYTHON" - "$REPO_ROOT_NAT" "$RUN_DIR_NAT" "$RUN_ID" "$STARTED_AT" "$FINISHED_AT" \
   "$MINERU_COMMIT" "$MINERU_BRANCH" "$MINERU_DIRTY" "$PATCH_FILE" "$DOCVORTEX_COMMIT" \
   "$VENV_PYTHON_NAT" "$EXECUTED" "$FAILED" "${EXPANDED_CASES[@]}" <<'PY'
-import hashlib
 import importlib.metadata as meta
 import json
 import platform
@@ -337,22 +346,21 @@ cases = [json.loads(line) for line in cases_jsonl.read_text(encoding="utf-8").sp
 cases_jsonl.unlink()
 
 installed_dv = meta.version("docvortex")
-wheel_sha256 = ""
-manifest_path = repo_root / "downstream" / "compatibility.toml"
-if manifest_path.is_file():
-    manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    for w in manifest.get("docvortex", {}).get("wheels", {}).values():
-        local_rel = w.get("local_path", "")
-        if local_rel and (repo_root / local_rel).is_file():
-            wheel_sha256 = hashlib.sha256((repo_root / local_rel).read_bytes()).hexdigest()
-            break
-        if w.get("sha256"):
-            wheel_sha256 = w["sha256"]
-            break
+sys.path.insert(0, str(repo_root))
+from scripts.ci.install_docvortex_from_manifest import detect_platform_key
+
+dv = tomllib.loads((repo_root / "downstream/compatibility.toml").read_text(encoding="utf-8"))["docvortex"]
+platform_key = detect_platform_key()
+wheel = dv.get("wheels", {}).get(platform_key, {})
+origin = json.loads(meta.distribution("docvortex").read_text("direct_url.json") or "{}")
+wheel_sha256 = origin.get("archive_info", {}).get("hashes", {}).get("sha256")
+expected = wheel.get("sha256")
+if installed_dv != dv["version"] or (wheel_sha256 and expected and wheel_sha256 != expected):
+    raise SystemExit("Installed DocVortex differs from the pinned release")
 
 outcome = "passed" if (failed == 0 and executed > 0) else "failed"
 payload = {
-    "schema_version": 1,
+    "schema_version": 2,
     "run_id": run_id,
     "started_at_utc": started_at,
     "finished_at_utc": finished_at,
@@ -366,13 +374,16 @@ payload = {
     "docvortex": {
         "sibling_commit": docvortex_commit,
         "installed_version": installed_dv,
+        "platform_key": platform_key,
+        "pinned_release_commit": dv["commit"],
+        "expected_wheel_sha256": expected,
         "wheel_sha256": wheel_sha256,
     },
     "environment": {
         "platform": platform.platform(),
         "python_version": platform.python_version(),
         "python_executable": venv_python,
-        "device": "cpu",
+        "device": None,
     },
     "cases_requested": requested,
     "cases_executed": executed,

@@ -1,0 +1,47 @@
+name: Downstream Windows
+on:
+  push:
+    branches: [personal/main]
+  pull_request:
+    branches: [personal/main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'jason19956779/MinerU'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the pinned pair
+        run: bash scripts/dev-setup.sh --from-manifest --python 3.12
+      - name: Test installer and dependency selection
+        run: |
+          .venv/Scripts/python.exe -m pytest -o addopts='' -q tests/ci/test_docvortex_manifest_install.py
+          .venv/Scripts/python.exe scripts/ci/install_docvortex_from_manifest.py --target '.[test]' --verify-only
+      - name: Verify rendering, caches, CLI and isolated wheel installation
+        run: bash scripts/verify-integration.sh
+      - name: Check Windows regression report
+        run: |
+          bash scripts/run-regression.sh --case semantic-unit --run-id ci
+          .venv/Scripts/python.exe - <<'PY'
+          import json, pathlib, tomllib
+          report = json.loads(pathlib.Path("experiment/runs/ci/run.json").read_text())
+          dv = tomllib.loads(pathlib.Path("downstream/compatibility.toml").read_text())["docvortex"]
+          assert report["outcome"] == "passed"
+          assert report["docvortex"]["expected_wheel_sha256"] == dv["wheels"]["win_amd64"]["sha256"]
+          PY

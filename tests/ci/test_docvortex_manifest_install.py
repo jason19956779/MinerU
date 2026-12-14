@@ -12,6 +12,7 @@ import pytest
 from scripts.ci.install_docvortex_from_manifest import (
     ManifestInstallError,
     build_install_command,
+    expand_targets,
     main,
     resolve_custom_wheel,
     validate_manifest_agreement,
@@ -256,3 +257,9 @@ def test_build_install_command_with_editable_targets(tmp_path: Path) -> None:
         editable_targets=[".[dev,test]"],
     )
     assert cmd == ["uv", "pip", "install", "--python", "/tmp/py", str(wheel_path), "-e", ".[dev,test]"]
+
+
+def test_expand_wheels_preserves_extras(tmp_path: Path) -> None:
+    extras = [".[test]", ".[dev,test]", ".[test,torch]"]
+    wheel = make_docvortex_wheel(tmp_path)[0]
+    assert expand_targets([*extras, "*.whl"], tmp_path) == [*extras, str(wheel)]

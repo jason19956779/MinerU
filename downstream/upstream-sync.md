@@ -25,42 +25,33 @@
 - PDF layout/page-note restoration and adjacent figure caption splitting (`mineru/backend/analysis/pdf/`, `tests/unittest/test_pdf_adjacent_captions.py`, `tests/unittest/test_pdf_page_note_types.py`, `tests/unittest/test_pdf_inline_vlm_window.py`).
 - Content List V1/V2 figure/footnote rendering preservation (`mineru/render/_internal/content_list/`, `tests/unittest/test_content_list_render.py`, `tests/unittest/test_content_list_v2_render.py`).
 - Doclib cache artifact semantics and Windows Gradio URL assertion fix (`mineru/doclib/`, `tests/unittest/test_doclib_cache_semantics.py`, `tests/unittest/test_kit_gradio_conversion.py`).
-- Experiment scripts, patches, and withheld-data inventory (`experiment/`).
+- Experiment scripts are tracked. All research inputs, inventories and outputs stay local.
 
-## Inherited Workflow Audit
+## Windows development and CI
 
-- **MinerU `.github/workflows/cli.yml`**: `changes` and `ci-result` jobs already gate on `github.repository == 'opendatalab/MinerU'`. Install steps now route through `scripts/ci/install_docvortex_from_manifest.py`.
-- **MinerU `.github/workflows/python-package.yml`**: `validate-source` and `publish` already gate on `github.repository == 'opendatalab/MinerU'`. `check-install` uses `scripts/ci/install_docvortex_from_manifest.py` so custom DocVortex wheels can be verified once published.
-- **DocVortex `.github/workflows/publish.yml`**: `gate` and `pypa/gh-action-pypi-publish@release/v1` are gated on `github.repository == 'myhloli/DocVortex'` so personal fork releases never run upstream's `origin/main` gate or attempt PyPI publication.
-- **DocVortex `.github/workflows/fork-release.yml`**: Manual `workflow_dispatch` workflow for `jason19956779/DocVortex` that validates `src/docvortex/version.py`, refuses to overwrite an existing tag/release, invokes `native-wheels.yml` (Rust `1.98.1` + `cibuildwheel`), and publishes all five platform wheels + `SHA256SUMS.txt` + `release-metadata.json` to a GitHub Release.
-
-## Development & Release Workflow (CI Releases + Local Dev Repack)
-
-- **Public fork experiment policy:** Because GitHub does not allow converting a public fork into a private repository, `experiment/` binaries, PDFs, wheels, logs, and derived paper outputs stay local and ignored via `experiment/.gitignore`; only scripts, patches, and non-content metadata (`experiment/inventory.json`, `run.json`) are committed.
-- **Local pure-Python DocVortex iteration:** When `rust/`, `Cargo.toml`, `Cargo.lock`, and `setup.py` have not changed relative to your base wheel, use `../DocVortex/scripts/repack-dev-wheel.sh --base-wheel <wheel> --install-venv .venv` to dynamically pack `src/docvortex/**` onto the base wheel's `_native` extension under a `+mineru.dev` version. Never publish or pin a repacked dev wheel.
-- **Releasing and pinning `0.8.6+mineru.9`+:**
-  1. Push reviewed `DocVortex` changes (with bumped `src/docvortex/version.py`) to `jason19956779/DocVortex` `personal/main`.
-  2. Run **Actions → Fork Release → Run workflow** on `personal/main` to build multi-platform native wheels and create the GitHub Release.
-  3. Copy the exact `scripts/update-docvortex.sh ... --pin` command from the GitHub Release notes, run `scripts/verify-integration.sh`, and commit/push `MinerU`.
-
-## Installing with Plain `pip` or `uv`
-
-While `pinned = false` (`interim-repacked` status), Windows environments with the local interim wheel install both packages in a single command so PyPI does not overwrite `0.8.6+mineru.8`:
+Run from Git Bash in the MinerU root with uv installed.
 
 ```bash
-# Using the manifest helper (recommended; verifies SHA-256)
-python scripts/ci/install_docvortex_from_manifest.py --installer uv --manifest downstream/compatibility.toml --target '.[test]'
-
-# Plain pip equivalent (when using the local verified Windows wheel)
-python -m pip install experiment/review/docvortex-0.8.6+mineru.8-cp311-abi3-win_amd64.whl '.[test]'
+bash scripts/dev-setup.sh --from-manifest --python 3.12
+bash scripts/verify-integration.sh
+bash scripts/run-regression.sh --case all
+bash scripts/check-upstream.sh --no-fetch
 ```
 
-Once `0.8.6+mineru.9` wheels are built from source (Rust 1.98.1 + `uv build --wheel`), published to a GitHub Release on `jason19956779/DocVortex`, and pinned via `scripts/update-docvortex.sh --pin`:
+The last command needs a sibling DocVortex checkout. Omit --no-fetch to refresh upstream references.
+For pip, install the matching wheel URL from compatibility.toml with its #sha256= digest alongside the MinerU checkout.
 
-```bash
-# Plain pip from pinned GitHub Release wheel URL (replace <wheel-url> with the manifest URL for your platform)
-python -m pip install "<wheel-url>" .
-```
+The read-only Downstream Windows workflow targets personal/main pushes and pull requests. It verifies the pinned install, extras, rendering, cache behavior, CLI, isolated packaging and regression report. It requires no private papers, model hardware or publishing credentials. Keep inherited publishing gates restricted to upstream.
+
+WSL and Linux runtime fixes and CI are deferred. The shared Windows checkout may select Windows Python under WSL and fail to resolve /mnt paths. Use Git Bash for now. Keep both x64 wheels in the release manifest.
+
+## Release and rollback
+
+MinerU 4.4.3+jason.1 pairs with DocVortex 0.8.6+mineru.9. Use the MinerU tag personal/v4.4.3+jason.1 and DocVortex source tag build/docvortex-0.8.6+mineru.9. The historical asset tag v0.8.6+mineru.9 points to c526cf07. The published metadata records e8e03774 after two workflow-only commits. Preserve the old tag for existing downloads.
+
+For subsequent releases run the DocVortex Fork Release workflow manually on the selected commit. It verifies the source tag before publishing Windows and Linux x64 wheels. Run the generated update-docvortex.sh command with --dry-run first, review both hashes, then repeat without --dry-run. Run the checks above before tagging the MinerU commit. To roll back, check out the previous personal tag in a separate worktree and install its manifest in a new environment with a separate Doclib data directory.
+
+Doclib stores batches under a processing revision inside each tier. Unversioned and earlier batches remain on disk. Reparse documents when the cache is stale. Increase PROCESSING_REVISION in mineru/doclib/core/parse_artifacts.py for incompatible processing changes independently of the shared JSON schema. Preserve the legacy reader for compatible files.
 
 ## Upstream Sync Review Log
 

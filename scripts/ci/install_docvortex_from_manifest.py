@@ -201,7 +201,7 @@ def expand_targets(targets: list[str], cwd: Path) -> list[str]:
     """Expand glob targets such as dist/*.whl while preserving requirement specifiers."""
     expanded: list[str] = []
     for target in targets:
-        if any(ch in target for ch in ("*", "?", "[")):
+        if target.endswith(".whl") and glob.has_magic(target):
             matches = sorted(glob.glob(str(cwd / target) if not os.path.isabs(target) else target))
             if not matches:
                 raise ManifestInstallError(f"Target pattern matched no files: {target!r}")

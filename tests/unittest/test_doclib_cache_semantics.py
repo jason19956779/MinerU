@@ -523,6 +523,22 @@ def test_parsing_rule_default_tier_allows_flash_fallback(monkeypatch: pytest.Mon
     assert resolve_parsing_rule_default_tier(health=health) == "flash"
 
 
+@pytest.mark.parametrize("previous", ["", "processing-0"])
+def test_processing_revision_excludes_old_batches(tmp_path: Path, previous: str) -> None:
+    sha = "a" * 64
+    row = {"page_range": "1", "done_at": 1000}
+    _write_batch(tmp_path, sha, "flash", "1", 1000, [_text_page("old").to_dict()])
+    path = Path(parse_batch_json_path(str(tmp_path), sha, "flash", "1", 1000))
+    old = path.parent.parent / previous / path.name
+    old.parent.mkdir(exist_ok=True)
+    path.rename(old)
+    with pytest.raises(MineruError, match="outdated"):
+        load_pages_from_done_batches(str(tmp_path), sha, "flash", [row])
+    _write_batch(tmp_path, sha, "flash", "1", 2000, [_text_page("new").to_dict()])
+    pages = load_pages_from_done_batches(str(tmp_path), sha, "flash", [dict(row, done_at=2000), row])
+    assert len(pages) == 1 and old.is_file()
+
+
 def test_read_without_tier_uses_highest_cached_tier(tmp_path: Path) -> None:
     """默认档位仅从有效协议缓存选择，忽略更高档位的历史结果。"""
     sha256 = "a" * 64

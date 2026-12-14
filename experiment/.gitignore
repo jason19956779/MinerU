@@ -1,36 +1,4 @@
-# Keep experiment scripts, patches, and metadata tracked while withholding
-# PDFs, wheels, binary outputs, derived document text, and local caches on
-# the public fork until repository privacy or redistribution rights are resolved.
-
-# Nested repo / temporary environments and caches
-DocVortex/
-paperorchestrator/test-site/
-review/testdeps/
-review/tmp*/
-review/temp-legacy/
-**/__pycache__/
-**/.pytest_cache/
-
-# Withheld inputs, wheels, binary outputs, and derived text
-*.pdf
-*.whl
-*.zip
-*.log
-*.png
-*.jpg
-*.jpeg
-*.txt
-*.json
-*.html
-*.docx
-*.epub
-*.tex
-doc25-advanced-corrected/
-**/webui*/
-review/captions/
-review/linked-captions/
-
-# Narrow exceptions for experiment manifests and baseline expectations
-!inventory.json
-!runs/*/run.json
-!regression/*/expectation.json
+# Local-only experiment data. Existing tracked scripts remain versioned.
+*
+!.gitignore
+!README.md

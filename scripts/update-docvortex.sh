@@ -141,6 +141,8 @@ done
 import argparse
 import difflib
 import hashlib
+import json
+import subprocess
 import re
 import sys
 import tempfile
@@ -182,6 +184,8 @@ for item in parsed.sha256:
         raise SystemExit(f"ERROR: Invalid --sha256 argument: {item!r}")
     sha_overrides[plat] = digest.lower()
 
+if pin_mode and tag != f"v{version}":
+    raise SystemExit("ERROR: release tag must match version")
 wheel_entries: dict[str, dict[str, str]] = {}
 with tempfile.TemporaryDirectory(prefix="docvortex-update-") as tmp:
     tmp_dir = Path(tmp)
@@ -240,6 +244,11 @@ with tempfile.TemporaryDirectory(prefix="docvortex-update-") as tmp:
             parts = filename[:-4].split("-")
             python_tag = "-".join(parts[2:4]) if len(parts) >= 5 else ""
             platform_tag = parts[-1] if len(parts) >= 5 else plat
+        expected_tags = {"win_amd64": "win_amd64", "manylinux_x86_64": "manylinux_2_28_x86_64"}
+        if plat in wheel_entries or len(wheel_tags) != 1 or platform_tag != expected_tags.get(plat, plat):
+            raise SystemExit(f"ERROR: duplicate or incompatible platform {plat}: {wheel_tags}")
+        if pin_mode and not url.startswith("https://"):
+            raise SystemExit("ERROR: pinned releases require downloadable HTTPS wheels")
         wheel_entries[plat] = {
             "filename": filename,
             "sha256": digest,
@@ -247,7 +256,7 @@ with tempfile.TemporaryDirectory(prefix="docvortex-update-") as tmp:
             "local_path": local_path,
             "python_tag": python_tag,
             "platform_tag": platform_tag,
-            "build_method": "source-uv-build" if "mineru.9" in version or not url == "" else "verified-wheel",
+            "build_method": "unknown",
         }
 
 pyproject_path = repo_root / "pyproject.toml"
@@ -276,8 +285,28 @@ if count != 1:
 
 mineru_sec = manifest_data["mineru"]
 doc_sec = manifest_data["docvortex"]
-merged_wheels = dict(doc_sec.get("wheels", {}))
-merged_wheels.update(wheel_entries)
+merged_wheels = wheel_entries
+if pin_mode:
+    if set(merged_wheels) != {"win_amd64", "manylinux_x86_64"}:
+        raise SystemExit("ERROR: supply both Windows and Linux x64 wheels for each release")
+    fork = doc_sec["fork_repo"].removesuffix(".git")
+    with urllib.request.urlopen(f"{fork}/releases/download/{tag}/release-metadata.json", timeout=60) as response:
+        release = json.load(response)
+    if (release["version"], release["tag"], release["commit"]) != (version, tag, commit):
+        raise SystemExit("ERROR: release metadata disagrees with version, tag or commit")
+    # The original .9 release tag predates its final workflow-only rebuild.
+    source_tag = "build/docvortex-0.8.6+mineru.9" if version == "0.8.6+mineru.9" else tag
+    refs = subprocess.check_output(["git", "ls-remote", "--tags", doc_sec["fork_repo"],
+                                    f"refs/tags/{source_tag}", f"refs/tags/{source_tag}^{{}}"], text=True).splitlines()
+    if not refs or refs[-1].split()[0] != commit:
+        raise SystemExit("ERROR: release tag does not resolve to build commit")
+    hashes = {item["platform_tag"]: item["sha256"] for item in release["wheels"]}
+    for key, wheel in merged_wheels.items():
+        previous = doc_sec.get("wheels", {}).get(key, {})
+        if previous.get("sha256") == wheel["sha256"]:
+            wheel["build_method"] = previous.get("build_method", "unknown")
+        if hashes.get(wheel["platform_tag"]) != wheel["sha256"]:
+            raise SystemExit("ERROR: release wheel checksum mismatch")
 
 lines = [
     "# Downstream compatibility manifest for personal forks of MinerU and DocVortex.",
@@ -296,11 +325,12 @@ lines = [
     f'pinned = {"true" if pin_mode else "false"}',
     f'version = "{version}"',
     f'pyproject_spec = "{new_spec}"',
-    f'next_source_version = "{doc_sec.get("next_source_version", "")}"',
+    f'next_source_version = "{version}"',
     f'fork_repo = "{doc_sec["fork_repo"]}"',
     f'branch = "{doc_sec["branch"]}"',
     f'commit = "{commit}"',
     f'tag = "{tag}"',
+    f'source_tag = "{source_tag if pin_mode else tag}"',
     f'upstream_repo = "{doc_sec["upstream_repo"]}"',
     f'upstream_base_commit = "{doc_sec["upstream_base_commit"]}"',
     f'upstream_base_tag = "{doc_sec["upstream_base_tag"]}"',

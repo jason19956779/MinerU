@@ -19,6 +19,7 @@ fork_repo = "https://github.com/jason19956779/DocVortex.git"
 branch = "personal/main"
 commit = "e8e03774b78cce5c5b572993fd247daf388f05ac"
 tag = "v0.8.6+mineru.9"
+source_tag = "build/docvortex-0.8.6+mineru.9"
 upstream_repo = "https://github.com/myhloli/DocVortex.git"
 upstream_base_commit = "499921d7ae0d18bda55cce95f6ac2c848903d0d6"
 upstream_base_tag = "v0.8.6"
@@ -30,7 +31,7 @@ url = "https://github.com/jason19956779/DocVortex/releases/download/v0.8.6%2Bmin
 local_path = ""
 python_tag = "cp311-abi3"
 platform_tag = "manylinux_2_28_x86_64"
-build_method = "source-uv-build"
+build_method = "cibuildwheel"
 
 [docvortex.wheels.win_amd64]
 filename = "docvortex-0.8.6+mineru.9-cp311-abi3-win_amd64.whl"
@@ -39,4 +40,4 @@ url = "https://github.com/jason19956779/DocVortex/releases/download/v0.8.6%2Bmin
 local_path = ""
 python_tag = "cp311-abi3"
 platform_tag = "win_amd64"
-build_method = "source-uv-build"
+build_method = "cibuildwheel"

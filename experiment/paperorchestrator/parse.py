@@ -4,7 +4,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
 from mineru.kit.main import main
 
+import os
 root = Path(__file__).resolve().parent
+root = Path(os.environ.get("MINERU_CASE_OUTPUT", root))
 pdf = next(Path.cwd().glob("PaperOrchestrator*.pdf"))
 
 

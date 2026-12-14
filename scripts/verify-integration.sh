@@ -96,14 +96,21 @@ echo "=== [1/5] Verify installed pair, native extension, and manifest ==="
 uv pip check --python "$VENV_PYTHON_NAT"
 "$VENV_PYTHON" "$INSTALLER_NAT" --verify-only --manifest "$MANIFEST_NAT" --pyproject "$PYPROJECT_NAT" \
   ${WHEEL_ARG:+--wheel "$(native_path "$WHEEL_ARG")"}
-"$VENV_PYTHON" -I - <<'PY'
+"$VENV_PYTHON" -I - "$MANIFEST_NAT" <<'PY'
 import importlib.metadata as meta
+import sys
+import tomllib
+from pathlib import Path
+
 import docvortex
 import docvortex._native
 from mineru.parser import MinerUApiParser, MinerUParser, parse, parse_async
 from mineru.render import render
 from mineru.types import MiddleJson
 
+expected = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["docvortex"]["version"]
+if meta.version("docvortex") != expected:
+    raise SystemExit(f"Expected installed DocVortex {expected}")
 print(f"Installed mineru={meta.version('mineru')} docvortex={meta.version('docvortex')}")
 PY
 

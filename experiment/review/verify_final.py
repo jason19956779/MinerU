@@ -4,7 +4,9 @@ sys.path.insert(0,str(Path.cwd()))
 from pathlib import Path
 from mineru.kit.gradio.artifacts import RunArtifacts, render_download
 
+import os
 out=Path(__file__).parent.resolve()
+out = Path(os.environ.get("MINERU_CASE_OUTPUT", out))
 pdf=next(Path.cwd().glob("Reimagining research*.pdf"))
 def check(j,md,tier):
     assert len(j["pages"])==18 and j["extensions"]["mineru"]["tier"]==tier
