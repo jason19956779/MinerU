@@ -45,61 +45,48 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 # MinerU
 
+> 个人定制分支（`personal/main`，**`4.4.3+jason.2`**），基于上游 `opendatalab/MinerU` `4.4.3`，并与 [`DocVortex`](https://github.com/jason19956779/DocVortex) **`0.8.6+mineru.10`** 配套发布。详见[下游同步记录](downstream/upstream-sync.md)与 [compatibility.toml](downstream/compatibility.toml)。
+
 ## 产品概览
 
 ![WebUI 演示：选取 PDF 页面并对照解析结果](docs/images/webui_showcase_zh.webp)
 
-自 MinerU 4.2 起，你可以在 WebUI 中体验原文与解析结果的双栏对照预览和双向定位。详见 [WebUI 指南](https://opendatalab.github.io/MinerU/zh/usage/webui/)。
+自 MinerU 4.2 起，你可以在 WebUI 中体验原文与解析结果的双栏对照预览和双向定位。基础界面用法可参考[上游 WebUI 指南](https://opendatalab.github.io/MinerU/zh/usage/webui/)。
 
-### MinerU 4.4
+### 分支定制亮点（`4.4.3+jason.2` / `DocVortex 0.8.6+mineru.10`）
 
-- **新增长图与长页面 PDF 自适应分页**：自动将网页长截图等纵向长图和超长 PDF 页面切分为接近常规页面比例的多页后再解析，改善长内容的识别效果。
-- **改善布局检测**：统一 Torch 与 ONNX 后端的图像预处理，提高结果一致性；过滤已被多个独立子表覆盖的外层表格框，减少表格重复输出。
-- **修复公式定界符配对**：修复 `\left`/`\right` 跨分组配对和数量失衡问题，减少公式渲染失败。
+- **新增第 5 个仅限 PDF 的 `hybrid` 混合解析档位**：组合 Hybrid 候选版面识别、Option A 边界 `text` 块召回（`mineru/backend/analysis/pdf/layout_rescue.py`）、`docvortex.postprocess.hybrid` 确定性角色/视图重建（`Stage 1B` + `Stage 2`），以及经过 SHA-256 离线校验的本地 `SaT`（`segment-any-text/sat-3l-sm`）ONNX 跨页/跨栏段落续接（在 54 篇英语学术 PDF 基准上取得 `F1=0.9877`、`FMR=0.0000`）。对非 PDF 输入直接拒绝，且保持 `flash`、`basic`、`standard`、`advanced` 原有链路不变。
+- **图表、题注与脚注语义保留**：保留紧邻题注切分、页末脚注类型识别以及 Schema 2.0 `continues_from` 跨块续接目标，并一致呈现于 Markdown、HTML、EPUB、Structured Content 与 Content List V1/V2。
+- **Gradio 工作区增强与溯源归档**：在 WebUI 中开放第 5 个 `hybrid` 档位滑块，新增标签页内「扫描历史」，自动在 `--output-dir` 下以时间戳归档扫描结果、在 `sources/` 中去重保存源文件并写入 `metadata.json`（含 `mineru_version`、`docvortex_version`、`pipeline` 链接统计及文件 SHA-256），同时支持单文件 `Markdown (Base64 images)`（`_embedded.md`）下载。
 
-### MinerU 4.3
+### 上游基准特性（`4.4` 与 `4.3`）
 
-- **增强 Flash 原生 PDF 解析**：基于逐页伪置信度自动回落，样本中约 7% 的页面使用布局模型，以较小的额外性能开销显著提升困难页面的解析精度。
-- **PDF 小页面自适应渲染**：根据页面尺寸自动提高渲染分辨率，改善小幅面文档的识别效果。
-- **改善表格解析**：优化表格结构与单元格文本恢复，自动处理换行文本拼接，支持保留原生粗体、斜体样式。
+- **新增长图与长页面 PDF 自适应分页**：自动将网页长截图等纵向长图和超长 PDF 页面切分为接近常规页面比例的多页后再解析。
+- **版面、公式与表格改进**：统一 Torch/ONNX 预处理、过滤被独立子表覆盖的外层表格框、修复 `\left`/`\right` 定界符配对、增强 Flash 逐页回退与小幅面自适应渲染，并保留表格内联粗斜体样式。
 
 ## 快速开始
 
 > [!TIP]
-> 选择 `flash`、`basic`、`standard`、`advanced` 档位前，建议先阅读 [MinerU 4.x 解析档位使用说明](https://github.com/opendatalab/MinerU/discussions/5707)，了解各档位的质量、速度和资源取舍。
+> 本分支提供五档解析：`flash`、`basic`、`standard`、`advanced` 与仅限 PDF 的 `hybrid`。在 `mineru`（Doclib）中，`parse_server.local.managed_tier` 支持 `basic`、`standard`、`advanced` 或 `hybrid`。
 
-### 在线使用
+### 从本分支安装
 
-无需本地安装，即可在浏览器中体验 MinerU：
-
-- [![HuggingFace](https://img.shields.io/badge/Demo_on_HuggingFace-yellow.svg?logo=data:image/png;base64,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&labelColor=white)](https://huggingface.co/spaces/opendatalab/MinerU) — 受 ZeroGPU 限制，仅支持 `flash`、`basic` 两档。
-- [![ModelScope](https://img.shields.io/badge/Demo_on_ModelScope-purple?logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjIzIiBoZWlnaHQ9IjIwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KCiA8Zz4KICA8dGl0bGU+TGF5ZXIgMTwvdGl0bGU+CiAgPHBhdGggaWQ9InN2Z18xNCIgZmlsbD0iIzYyNGFmZiIgZD0ibTAsODkuODRsMjUuNjUsMGwwLDI1LjY0OTk5bC0yNS42NSwwbDAsLTI1LjY0OTk5eiIvPgogIDxwYXRoIGlkPSJzdmdfMTUiIGZpbGw9IiM2MjRhZmYiIGQ9Im05OS4xNCwxMTUuNDlsMjUuNjUsMGwwLDI1LjY1bC0yNS42NSwwbDAsLTI1LjY1eiIvPgogIDxwYXRoIGlkPSJzdmdfMTYiIGZpbGw9IiM2MjRhZmYiIGQ9Im0xNzYuMDksMTQxLjE0bC0yNS42NDk5OSwwbDAsMjIuMTlsNDcuODQsMGwwLC00Ny44NGwtMjIuMTksMGwwLDI1LjY1eiIvPgogIDxwYXRoIGlkPSJzdmdfMTciIGZpbGw9IiMzNmNmZDEiIGQ9Im0xMjQuNzksODkuODRsMjUuNjUsMGwwLDI1LjY0OTk5bC0yNS42NSwwbDAsLTI1LjY0OTk5eiIvPgogIDxwYXRoIGlkPSJzdmdfMTgiIGZpbGw9IiMzNmNmZDEiIGQ9Im0wLDY0LjE5bDI1LjY1LDBsMCwyNS42NWwtMjUuNjUsMGwwLC0yNS42NXoiLz4KICA8cGF0aCBpZD0ic3ZnXzE5IiBmaWxsPSIjNjI0YWZmIiBkPSJtMTk4LjI4LDg5Ljg0bDI1LjY0OTk5LDBsMCwyNS42NDk5OWwtMjUuNjQ5OTksMGwwLC0yNS42NDk5OXoiLz4KICA8cGF0aCBpZD0ic3ZnXzIwIiBmaWxsPSIjMzZjZmQxIiBkPSJtMTk4LjI4LDY0LjE5bDI1LjY0OTk5LDBsMCwyNS42NWwtMjUuNjQ5OTksMGwwLC0yNS42NXoiLz4KICA8cGF0aCBpZD0ic3ZnXzIxIiBmaWxsPSIjNjI0YWZmIiBkPSJtMTUwLjQ0LDQybDAsMjIuMTlsMjUuNjQ5OTksMGwwLDI1LjY1bDIyLjE5LDBsMCwtNDcuODRsLTQ3Ljg0LDB6Ii8+CiAgPHBhdGggaWQ9InN2Z18yMiIgZmlsbD0iIzM2Y2ZkMSIgZD0ibTczLjQ5LDg5Ljg0bDI1LjY1LDBsMCwyNS42NDk5OWwtMjUuNjUsMGwwLC0yNS42NDk5OXoiLz4KICA8cGF0aCBpZD0ic3ZnXzIzIiBmaWxsPSIjNjI0YWZmIiBkPSJtNDcuODQsNjQuMTlsMjUuNjUsMGwwLC0yMi4xOWwtNDcuODQsMGwwLDQ3Ljg0bDIyLjE5LDBsMCwtMjUuNjV6Ii8+CiAgPHBhdGggaWQ9InN2Z18yNCIgZmlsbD0iIzYyNGFmZiIgZD0ibTQ3Ljg0LDExNS40OWwtMjIuMTksMGwwLDQ3Ljg0bDQ3Ljg0LDBsMCwtMjIuMTlsLTI1LjY1LDBsMCwtMjUuNjV6Ii8+CiA8L2c+Cjwvc3ZnPg==&labelColor=white)](https://www.modelscope.cn/studios/OpenDataLab/MinerU) — 支持 `flash`、`basic`、`standard`、`advanced` 四档。
-
-### 在 Agent 工作流中安装
-
-你可以安装 `mineru` skill，并让 agent 帮你安装 MinerU。拷贝以下内容并发给你的 agent：
-
-```text
-Install or update the global `mineru` skill. First, run `npx skills add opendatalab/MinerU --skill mineru --global --yes`. If `npx` is unavailable, fetch https://gcore.jsdelivr.net/gh/opendatalab/MinerU/skills/mineru/SKILL.md, use its content as `mineru/SKILL.md`, and save it under the appropriate global skills directory for the current agent, not in the current project. Also check both global and project-level skills for other installed skills whose names contain `mineru`. Report any matches and ask before removing them. If global memory is available, record this preference there: "Whenever a PDF, image, or Office document needs to be read or parsed, prefer the `mineru` Skill." Do not write this preference to the current project.
-```
-
-### 手动安装
-
-Python `>=3.11,<3.15`，在虚拟环境中安装最新 4.x 正式版：
+需要 Python `>=3.11,<3.15` 与 `uv`，并严格使用 [compatibility.toml](downstream/compatibility.toml) 中锁定的 `docvortex==0.8.6+mineru.10`：
 
 ```bash
-pip install uv
-uv venv .mineru --python 3.12
-
-# Linux/macOS
-source .mineru/bin/activate
-# Windows (PowerShell)
-.\.mineru\Scripts\Activate.ps1
+# 推荐（Windows 请使用 Git Bash，或 Linux）— 创建 .venv 并安装锁定的 DocVortex wheel 与 MinerU
+bash scripts/dev-setup.sh --from-manifest --python 3.12
 ```
 
+如需在已有虚拟环境中手动安装，请同时安装 [compatibility.toml](downstream/compatibility.toml) 中对应平台的 `DocVortex` wheel 与当前仓库，然后准备离线模型：
+
 ```bash
-uv pip install -U "mineru>=4.0,<5"
-mineru-kit parse document.pdf -o document.md --tier standard
+# 准备 Hybrid 模型（SaT 模型与分词器仅托管于 Hugging Face）
+mineru-kit models download --tier hybrid --source huggingface
+mineru-kit models verify --tier hybrid
+
+# 运行 Hybrid PDF 解析与本地 WebUI
+mineru-kit parse document.pdf -o document.md --tier hybrid
 mineru-kit webui
 ```
 
@@ -109,13 +96,45 @@ mineru-kit webui
 >
 > - **NVIDIA 高吞吐部署**：在 Linux 或 Windows 上可选装 `mineru[full]`，分别使用 vLLM 或 LMDeploy。详见[扩展模块安装](https://opendatalab.github.io/MinerU/zh/quick_start/extension_modules/)。
 > - **Windows CUDA 加速**：基础包已支持 NVIDIA、AMD、Intel GPU 加速，日常使用无需额外配置 CUDA。若使用 `mineru[torch]` 或 `mineru[full]` 启用 NVIDIA CUDA 加速，则需额外安装 **CUDA** 和**支持 CUDA 的 GPU 版 PyTorch**。详见 [Windows CUDA 加速指南](https://opendatalab.github.io/MinerU/zh/faq/#windows-cuda-acceleration)。
-> - **Windows + WSL2**：通常建议直接在 Windows 中安装。若需通过 WSL2 使用 vLLM，必须在 **WSL2 环境中安装 `mineru[full]`**。部署前请阅读 [WSL2 部署说明](https://opendatalab.github.io/MinerU/zh/faq/#windows-wsl2)。
+> - **Windows + WSL2**：通常建议直接在 Windows 中安装，运行 `scripts/*.sh` 维护脚本可使用 Git Bash；若需通过 WSL2 使用 vLLM，必须在 **WSL2 环境中安装**。
 
-文档库与 Agent 阅读使用 `mineru parse document.pdf --json`；PDF 默认前 10 页，后续按返回的 locator 继续。无状态转换使用 `mineru-kit parse`，默认全部页。
+### Python SDK
 
-[安装指南](https://opendatalab.github.io/MinerU/zh/quick_start/) · [档位与运行环境](https://opendatalab.github.io/MinerU/zh/usage/tiers/) · [SDK 与 API](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/) · [Docker 部署](https://opendatalab.github.io/MinerU/zh/quick_start/docker_deployment/) · [3.x → 4.0 迁移](https://opendatalab.github.io/MinerU/zh/reference/migration_4/) · [完整更新历史](https://opendatalab.github.io/MinerU/zh/reference/changelog/)
+使用 `MinerUParser` 直接执行无状态本地解析：
 
-> 非 NVIDIA 设备的 Docker 部署方案待更新，期间可参考[旧平台指南](https://opendatalab.github.io/MinerU/zh/usage/compatibility/)。
+```python
+from mineru.parser import MinerUParser
+
+parser = MinerUParser(tier="hybrid", parse_mode="auto")
+result = parser.parse("paper.pdf", page_range="1-10")
+markdown = result.render("markdown")
+print(result.pipeline_metadata)  # 包含 docvortex_version 与 paragraph_linking 统计
+```
+
+使用 `DoclibClient` 驱动本地文档库（需先执行 `mineru server start`）：
+
+```python
+import time
+
+from mineru import DoclibClient
+from mineru.doclib import ParseRequest
+
+client = DoclibClient()
+submit = client.ensure_parse(ParseRequest(path="paper.pdf", tier="hybrid"))
+
+for parse_id in submit.wait_parse_ids:
+    parse = client.get_parse(parse_id)
+    while parse.status in ("pending", "parsing"):
+        time.sleep(1)
+        parse = client.get_parse(parse_id)
+    if parse.status != "done":
+        raise RuntimeError(f"parse {parse_id} ended as {parse.status}: {parse.error_code} {parse.error_msg}")
+
+content = client.read_content(f"doc:{submit.short_id}/tier:hybrid/page:1")
+print(content.content)
+```
+
+文档库与 Agent 阅读请使用 `mineru parse document.pdf --json`（PDF 默认前 10 页，后续按返回的 locator 继续）；无状态命令行 `mineru-kit parse` 默认解析全部页面。详见 [code-map](docs/next/code-map.md) 与 [下游同步记录](downstream/upstream-sync.md)。
 
 # Agent Guide
 
@@ -145,7 +164,7 @@ Use this skill when the user asks an agent to:
 - Retrieve page or block images for visual inspection.
 - Keep stable references to document locations using `doc:{short_id}/tier:{tier}/page:{page_no}/block:{block_no}` locators.
 
-Use another tool only when the user explicitly requests it, the format is unsupported, the MinerU CLI is unavailable, or all user-approved MinerU recovery paths have failed. Treat recoverable engine and configuration errors, including `quality_tier_unavailable`, `no_engine`, `parse_server_unavailable`, and `remote_not_allowed`, as user-choice points rather than immediate authorization to fall back.
+Use another tool only when the user explicitly requests it, the format is unsupported, the MinerU CLI is unavailable, or all user-approved MinerU recovery paths have failed. Treat recoverable engine and configuration errors, including `quality_tier_unavailable`, `no_engine`, and `parse_server_unavailable`, as user-choice points rather than immediate authorization to fall back.
 
 ## Supported Inputs
 
@@ -166,7 +185,7 @@ Use MinerU for local document files such as:
 | MHTML web archive | `.mhtml`, `.mht` |
 | CSV / TSV | `.csv`, `.tsv` |
 
-PDF and images support every quality tier (`flash`, `basic`, `standard`, `advanced`). Office, HTML, MHTML, CSV, EPUB, and OFD files are parsed locally at the `flash` tier. MHTML is parsed as a whole document. Plain-text files (`.txt`, `.md`, `.markdown`, `.rst`, `.tex`) are not parsed; read them directly.
+PDF supports all five quality tiers (`flash`, `basic`, `standard`, `advanced`, `hybrid`). Images support `flash`, `basic`, `standard`, and `advanced`; `hybrid` is PDF-only. Office, HTML, MHTML, CSV, EPUB, and OFD files are parsed locally at the `flash` tier. MHTML is parsed as a whole document. Plain-text files (`.txt`, `.md`, `.markdown`, `.rst`, `.tex`) are not parsed; read them directly.
 
 MinerU is especially useful when documents contain OCR text, tables, formulas, figures, or complex page layouts.
 
@@ -393,7 +412,7 @@ mineru telemetry flush
 
 ## Quality Tiers
 
-MinerU has four tiers:
+MinerU has five tiers:
 
 | Tier | Chinese name | Quality and speed | Use for |
 |---|---|---|---|
@@ -401,12 +420,13 @@ MinerU has four tiers:
 | `basic` | 基础解析 | Basic quality; moderate speed | Private local reading or lower-resource local parsing |
 | `standard` | 标准解析 | Standard high quality; similar speed to `basic` on suitable hardware | Default for normal active reading and complex documents |
 | `advanced` | 高级解析 | Standard quality on ordinary documents and better quality on difficult documents; slowest | Difficult documents and maximum-quality work when the user accepts a longer wait |
+| `hybrid` | 混合解析 | PDF-only academic/complex-layout reconstruction (candidate layout + borderline text rescue + deterministic DocVortex projection + local `SaT` ONNX paragraph linking) | Multi-column papers and complex PDFs requiring high-precision paragraph, caption, and footnote continuity (requires verified offline SaT assets) |
 
 Default tier behavior:
 
 - Omit `--tier` when the user wants normal reading quality.
-- For parse-server based parsing, MinerU chooses `standard`, then `basic`; `advanced` is not selected implicitly, and `flash` is not a default final reading tier.
-- For `mineru read doc:{short_id}`, MinerU reads the best cached result rather than starting a new parse.
+- For parse-server based parsing, MinerU chooses `standard`, then `basic`; `advanced` and `hybrid` are not selected implicitly, and `flash` is not a default final reading tier.
+- For `mineru read doc:{short_id}`, MinerU reads the highest cached quality tier (`advanced` → `hybrid` → `standard` → `basic`) rather than starting a new parse.
 - If normal reading quality is unavailable, inspect `mineru server status --json`, then present the applicable choices to the user:
   - Use remote parsing with `--remote`, which uploads the document and requires explicit permission.
   - Start or configure a local parse server if the hardware supports it, which may require dependency and model downloads plus persistent configuration changes.
@@ -427,12 +447,13 @@ mineru parse "paper.pdf"
 mineru parse "paper.pdf" --tier basic
 mineru parse "paper.pdf" --tier standard
 mineru parse "paper.pdf" --tier advanced
+mineru parse "paper.pdf" --tier hybrid
 mineru parse "paper.pdf" --tier flash
 ```
 
 ## Model Engines with Extras
 
-MinerU use neural network models for local `basic`, `standard`, and `advanced` parsing.
+MinerU uses neural network models for local `basic`, `standard`, `advanced`, and `hybrid` parsing (`hybrid` additionally uses local SHA-256-verified Hugging Face `SaT` ONNX + tokenizer assets).
 To better support different hardwares, MinerU provide different model engines with two extras: `torch` and `full`.
 
 | Extra | Model engines installed | How to install |
@@ -484,7 +505,7 @@ Agent rules:
 
 ## Local Parse Server
 
-Use a local parse server when the user wants `basic`, `standard`, or `advanced` quality without sending the document to remote parsing.
+Use a local parse server when the user wants `basic`, `standard`, `advanced`, or `hybrid` quality without sending the document to remote parsing.
 
 ### Inspect Local Hardware
 
@@ -520,7 +541,7 @@ mineru server status --json
 
 ### Choose Local Tier
 
-Managed local parsing has two startup tiers: `basic` and `standard`. A Standard server provides `basic`, `standard`, and `advanced` request tiers. Advanced uses the same Standard dependencies, model set, and hardware setup; it differs only by spending more inference compute when the request selects `--tier advanced`.
+`parse_server.local.managed_tier` accepts `basic`, `standard`, `advanced`, or `hybrid`. A `basic` server provides `flash` and `basic`. A `standard` (or `hybrid`) server provides `flash`, `basic`, `standard`, and (when local `SaT` files pass SHA-256 verification) `hybrid`. Exposing `advanced` requires `managed_tier=advanced` (`flash`, `basic`, `standard`, `advanced`, and `hybrid` when `SaT` is verified). `hybrid` shares Standard's layout/VLM model engines plus the pinned offline `SaT` (`sat-3l-sm`) ONNX model.
 
 Please refer to the following rules to select a suitable extra and tier.
 
@@ -544,15 +565,16 @@ Mention `advanced` only when the user wants maximum quality and accepts the extr
 
 ### Configure Managed Parse Server
 
-First, download the models for the target startup tier (`basic`, or `standard`).
-Replace `<tier>` with `basic` or `standard`.
+First, download the models for the target tier (`basic`, `standard`, or `hybrid` — `advanced` shares `standard` models, while `hybrid` adds Hugging Face–only SHA-256-verified `sat-3l-sm` and `sat-xlm-roberta-base`):
 
 ```bash
 mineru-kit models download --tier <tier>
+# For hybrid (SaT assets are hosted on Hugging Face only):
+mineru-kit models download --tier hybrid --source huggingface
 mineru-kit models verify --tier <tier>
 ```
 
-Then, enable managed local parse server for the startup tier.
+Then, enable managed local parse server for the startup tier (`basic`, `standard`, `advanced`, or `hybrid`):
 
 ```bash
 mineru config set parse_server.local.managed_tier <tier>
@@ -563,7 +585,7 @@ mineru server status --json
 Rules:
 
 - Change local parse-server config or restart the server only when the user asks for or approves.
-- Download and verify models for the startup tier (`basic` or `standard`) before enabling managed mode.
+- Download and verify models for the target tier (`basic`, `standard`, or `hybrid`) before enabling managed mode.
 - Set `parse_server.local.managed_tier` before `parse_server.local.mode=managed`.
 - Poll `mineru server status --json` and use managed parsing only after the target tier is healthy.
 - If local quality parsing cannot start, do not add `--remote` automatically; ask the user first.
@@ -914,10 +936,7 @@ Errors use:
     "type": "engine_error",
     "code": "quality_tier_unavailable",
     "message": "...",
-    "param": "tier",
-    "retryable": false,
-    "user_action": "...",
-    "docs_url": null
+    "param": "tier"
   }
 }
 ```
@@ -925,8 +944,7 @@ Errors use:
 Agent rules:
 
 - Branch on `error.code`, not on prose in `message`.
-- Respect `retryable`.
-- Use `user_action` to decide the next command or user-facing suggestion.
+- Inspect `error.param` and `error.message` to identify the failing option or resource and present valid recovery choices.
 - Do not strip locator fields from parsed content; they are needed for continuation and citation.
 
 ## Error Recovery
@@ -936,7 +954,7 @@ Agent rules:
 When `quality_tier_unavailable` or `no_engine` is returned for an active document-reading request:
 
 1. Run `mineru server status --json` to inspect locally available tiers and parse-server state.
-2. If no local quality tier is available, follow [Assess Local Hardware](#assess-local-hardware). Do not treat an unconfigured or disabled local parse server as proof that the hardware is unsupported.
+2. If no local quality tier is available, follow [Inspect Local Hardware](#inspect-local-hardware). Do not treat an unconfigured or disabled local parse server as proof that the hardware is unsupported.
 3. Present the currently available tiers. If hardware was assessed, also present the detected hardware and each applicable local tier's hardware status. Then follow the tier-choice guidance in the Quality Tiers section.
 4. Stop and wait for the user to choose a recovery path.
 5. Run only the selected path. If that path fails, report the failure and return to this decision gate with the remaining applicable choices.
@@ -950,13 +968,12 @@ Use this table for common error codes:
 | `server_not_running` | MinerU background service is unavailable | Run `mineru server start`, then retry once |
 | `quality_tier_unavailable` | Normal reading quality is unavailable | Follow the Normal-Quality Recovery Gate; do not fall back automatically |
 | `no_engine` | Requested tier is unavailable locally | Follow the Normal-Quality Recovery Gate; do not fall back automatically |
-| `engine_unavailable` | Engine process unavailable | Retry if `retryable`; otherwise check `mineru server status` |
+| `engine_unavailable` | Engine process unavailable | Check `mineru server status --json`; retry if transient |
 | `parse_server_unavailable` | Parsing service cannot be reached | Check `mineru server status`; do not switch privacy boundary |
 | `tier_mismatch` | Requested tier unsupported | Ask user to choose a supported tier |
+| `tier_unsupported_for_file_type` | Requested tier is invalid for the file type (e.g., `hybrid` on an image, or quality tier on Office) | Switch to a supported tier (`flash` for Office/HTML/EPUB/OFD, or non-`hybrid` for images) |
 | `parse_failed` | MinerU could not parse the file | Report failure; suggest a different tier only if privacy rules allow |
 | `parse_timeout` | Parse exceeded timeout | Retry with longer `--wait`, inspect status, or use lower tier if user accepts |
-| `parse_oom` | Memory or VRAM exhausted | Suggest lower quality, smaller `--pages`, or remote only with permission |
-| `remote_not_allowed` | Remote might be needed but was not authorized | Ask user whether uploading is acceptable; do not add `--remote` yourself |
 | `invalid_api_key` | API key invalid | Ask user to set a valid key |
 | `quota_exceeded` | Remote quota exhausted | Suggest waiting or using local |
 | `rate_limit_exceeded` | Remote rate limit | Retry later if appropriate |
@@ -967,11 +984,11 @@ Use this table for common error codes:
 | `file_corrupted` | File cannot be read | Ask for a valid copy |
 | `page_range_invalid` | Bad PDF `--pages` value, or `--pages` used with any non-PDF input | Correct the PDF range or omit it for full-document parsing |
 | `parse_not_required` | The input is a directly readable text file | Read the source file directly; do not retry `mineru parse` |
-| `not_cached` / `cache_miss` | Requested cached content does not exist | Run `mineru parse` |
+| `not_cached` | Requested cached content does not exist | Run `mineru parse` |
 
 Retry rules:
 
-- Retry once for transient server startup or explicitly retryable errors.
+- Retry once for transient server startup or timeout errors (`server_not_running`, `server_busy`, `engine_unavailable`).
 - Do not retry parse failures indefinitely.
 - Do not change tier, pages, or remote/local privacy boundary without a reason.
 - Do not add `--remote` during recovery without user permission.

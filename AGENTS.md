@@ -127,11 +127,12 @@ Agents use static analysis to understand code. Avoid dynamic patterns such as ru
 registry.register(MyParser)
 
 # Explicit mapping
-TIER_TO_EFFORT: dict[Tier, Effort] = {
+TIER_TO_EFFORT: dict[Tier, AnalyzeEffort] = {
     "flash": "flash",
     "basic": "medium",
     "standard": "high",
     "advanced": "xhigh",
+    "hybrid": "hybrid",
 }
 ```
 
@@ -197,9 +198,9 @@ class MinerUParser(DocumentParser):
 
 ### 1. Implementation Ownership
 
-`docvortex` exclusively owns native document parsing, basic PDF access and classification, shared document types, deterministic post-processing, assets, seven general-purpose rendering formats, and export implementations. It must remain independent of MinerU.
+`docvortex` exclusively owns native document parsing, basic PDF access and classification, shared document types, deterministic post-processing (including `docvortex.postprocess.hybrid` role/view projection, caption split planning, shaded-container extraction, and the pluggable `ContinuationResolver` interface, with zero ML weights), assets, seven general-purpose rendering formats, and export implementations. It must remain independent of MinerU.
 
-MinerU retains OCR, VLM, and Hybrid inference, model lifecycle management, LLM augmentation, tier policies, CLI, API, Gradio, and Doclib. It uses DocVortex capabilities exclusively through public interfaces.
+MinerU retains OCR, VLM, and Hybrid inference (`hybrid_candidate.py`, `layout_rescue.py` borderline `text` block rescue, and `paragraph_continuation.py` `SaTOnnxResolver`), model lifecycle management, LLM augmentation, tier policies, CLI, API, Gradio, and Doclib. It uses DocVortex capabilities exclusively through public interfaces.
 
 ### 2. Routing
 
@@ -208,15 +209,16 @@ MinerU retains OCR, VLM, and Hybrid inference, model lifecycle management, LLM a
 - **Flash + `txt`** uses the DocVortex native PDF model.
 - **Flash + `auto`** routes the `txt` classification to DocVortex and the `ocr` classification to MinerU's existing Flash OCR.
 - **Flash + `ocr`** uses the existing Flash OCR directly.
+- **Hybrid (`effort="hybrid"`)** is PDF-only (rejected for non-PDFs in `doc_analyze`), executes `process_hybrid_pdf_pages` + Option A borderline `text` rescue (`layout_rescue.py`) + DocVortex `project_hybrid_middle_json` with `SaTOnnxResolver`, and falls back to `run_sync` in `aio_doc_analyze`.
 - **Other tiers** retain their existing inference pipelines and share DocVortex's basic PDF access, types, post-processing, and rendering capabilities.
 
 Native parsing must avoid adding its own classification or OCR fallback. Native formats other than PDF support only whole-document parsing. PDF page ranges continue to use `1-5`, `r1`, and `all`.
 
 ### 3. Protocol and Types
 
-`mineru.types` re-exports the document types from `docvortex.schema` and retains MinerU's product tier types.
+`mineru.types` re-exports the document types from `docvortex.schema` and retains MinerU's five product tier types (`flash`, `basic`, `standard`, `advanced`, `hybrid`).
 
-The shared document protocol is version 2.0 and declares its identity via `schema`. The Python attribute is `schema_id` and the serialized JSON key is `schema`. MinerU consumes shared types directly. `ParseResult` holds a `MiddleJson` instance for reads and writes, without a separate protocol wrapper. MinerU records the `tier` and `parse_mode` actually used under `extensions["mineru"]`. `mineru.integrations.docvortex.MinerUMetadata` validates these fields strictly with `extra="forbid"`. It rejects all other fields, including `effort` and `mineru_version`. The producer version is stored in `metadata.producer.version`.
+The shared document protocol is version 2.0 and declares its identity via `schema`. The Python attribute is `schema_id` and the serialized JSON key is `schema`. MinerU consumes shared types directly. `ParseResult` holds a `MiddleJson` instance for reads and writes, without a separate protocol wrapper; Hybrid runtime provenance belongs on `ParseResult.pipeline_metadata` (never inside `extensions["mineru"]`). Schema 2.0 also supports optional `continues_from` (`ContinuationTarget`) on standalone text, page footnote, and visual annotation blocks. MinerU records the `tier` (`flash`, `basic`, `standard`, `advanced`, or `hybrid`) and `parse_mode` actually used under `extensions["mineru"]`. `mineru.integrations.docvortex.MinerUMetadata` validates these fields strictly with `extra="forbid"`. It rejects all other fields, including `effort` and `mineru_version`. The producer version is stored in `metadata.producer.version`.
 
 Support for legacy protocols is limited to Doclib's persistent-cache read boundary at `mineru.doclib.core.middle_json.read_cached_middle_json`. This scope excludes a general SDK or API compatibility guarantee. `mineru.backend.postprocess.legacy_schema_adapter` converts legacy 3.4.5 pages at that boundary. Use `docs/next/middle-json/` as the sole reference for protocol details and `tests/unittest/test_doclib_legacy_schema_adapter.py` for the corresponding compatibility tests. MinerU owns product field validation and compatibility with legacy results. Compatibility modules and aliases for old paths must stay out of DocVortex. Do not add dynamic aliases for legacy low-level constructor parameters.
 
@@ -224,7 +226,7 @@ Support for legacy protocols is limited to Doclib's persistent-cache read bounda
 
 ### 4. Post-processing and Rendering
 
-DocVortex's deterministic post-processing builds a valid `MiddleJson` independently. `mineru.backend.postprocess.document` then explicitly applies MinerU's optional LLM augmentation.
+DocVortex's deterministic post-processing builds a valid `MiddleJson` independently. `mineru.backend.postprocess.document` routes `effort="hybrid"` PDFs through `docvortex.postprocess.hybrid.project_hybrid_middle_json(..., continuation_resolver=get_sat_onnx_resolver())`, and then explicitly applies MinerU's optional LLM augmentation.
 
 `mineru.render` retains nine output formats. MinerU owns the Content List V1 and V2 implementations and their specific options. DocVortex provides the other seven renderers and their general options. Each project defines its own `RenderFormat`. Both reuse `RenderMode` and the shared document types. Content List uses the shared fragment utilities through the public `docvortex.render.fragments` interface. Pass host configuration such as math delimiters explicitly. DocVortex must avoid reading MinerU's configuration.
 
@@ -238,11 +240,11 @@ The nine outputs are Markdown, HTML, LaTeX, DOCX, EPUB, PDF, Structured Content,
 
 ### 5. PDF and Dependency Direction
 
-DocVortex maintains the types for PDF characters, fragments, lines, and rectangles. The project has removed its pdftext dependency and the runtime branches for versions 0.6 and 0.7. MinerU requires `pypdfium2>=5.13.0,<6` in `pyproject.toml`. MinerU installations must also satisfy DocVortex's version constraints.
+DocVortex maintains the types for PDF characters, fragments, lines, and rectangles. The project has removed its pdftext dependency and the runtime branches for versions 0.6 and 0.7. MinerU pins the fork build `docvortex==0.8.6+mineru.10` (`downstream/compatibility.toml`) and requires `pypdfium2>=5.13.0,<6` in `pyproject.toml`. MinerU installations must also satisfy DocVortex's version constraints.
 
 Use DocVortex's shared lock and resource management when accessing the same PDFium runtime. Pass bytes and materialized data across process boundaries. Keep raw handles in their owning process.
 
 - **DocVortex** follows schema/foundation → document/content → analyzers/postprocess/render/export → api/result.
 - **MinerU** follows shared DocVortex capabilities → model/backend → parser/kit/doclib/cli.
-- `model/runtime` continues to manage MinerU devices, GPU memory, ONNX, and local model lifecycles. `model/registry.py` and `model/download.py` remain responsible for product model management.
+- `model/runtime` continues to manage MinerU devices, GPU memory, ONNX, and local model lifecycles. `model/registry.py` and `model/download.py` remain responsible for product model management, including pinned SHA-256-verified Hugging Face `SAT_REPOS` (`--tier hybrid`).
 - The migrated Flash implementation, general post-processing, private renderer directories, and shared leaf utilities live exclusively in DocVortex.

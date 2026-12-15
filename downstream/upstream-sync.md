@@ -9,23 +9,22 @@
 
 ## Ownership Boundaries
 
-- **DocVortex** owns native document parsing, basic PDF access/classification, shared `MiddleJson` schema (`schemas/middle-2.0.json`, `src/docvortex/schema.py`), deterministic post-processing (`pages.py`, `paragraphs.py`, `pdf_figures.py`, `pdf_footnotes.py`), general renderers (Markdown, HTML, LaTeX, DOCX, EPUB, PDF, Structured Content), and export bundles.
-- **MinerU** owns OCR/VLM/Hybrid inference (`mineru/backend/analysis/pdf/`), model lifecycle, product configuration, Content List V1/V2 (`mineru/render/_internal/content_list/`), Doclib (`mineru/doclib/`), Gradio/CLI/API entry points, and LLM augmentation.
+- **DocVortex** owns native document parsing, basic PDF access/classification, shared `MiddleJson` schema (`schemas/middle-2.0.json`, `src/docvortex/schema.py`), deterministic post-processing (`pages.py`, `paragraphs.py`, `pdf_figures.py`, `pdf_footnotes.py`, `src/docvortex/postprocess/hybrid/`), general renderers (Markdown, HTML, LaTeX, DOCX, EPUB, PDF, Structured Content), and export bundles.
+- **MinerU** owns OCR/VLM/Hybrid inference (`mineru/backend/analysis/pdf/`, `mineru/backend/postprocess/paragraph_continuation.py`), model lifecycle (`SAT_REPOS`), product configuration, Content List V1/V2 (`mineru/render/_internal/content_list/`), Doclib (`mineru/doclib/`), Gradio/CLI/API entry points, and LLM augmentation.
 
 ## Local Customizations on `personal/main`
 
-### DocVortex (`7040d7a4bec564b69d61f54ebf51ea2ea8a57140`)
+### DocVortex (`e0e2530d6987f7913c4ab48c60b38cec8b03b070`, `0.8.6+mineru.10`)
 
-- Added figure and footnote post-processing modules (`src/docvortex/postprocess/pdf_figures.py`, `src/docvortex/postprocess/pdf_footnotes.py`).
-- Updated page/paragraph post-processing, schema (`schemas/middle-2.0.json`, `src/docvortex/schema.py`, `docs/JSON_PROTOCOL.md`), planner, and EPUB/Structured Content renderers.
-- Added unit tests (`tests/unittest/test_fragment_continuation.py`, `tests/unittest/test_postprocess_pages.py`, `tests/unittest/test_postprocess_paragraphs.py`).
+- Exposed deterministic Hybrid PDF reconstruction in `src/docvortex/postprocess/hybrid/` (`views`, `roles`, `segmentation`, `stage1b`, `paragraphs`, `projection`) and `project_hybrid_middle_json` / `ContinuationResolver` via `docvortex.postprocess` and `docvortex.public_api`.
+- (`7040d7a4bec564b69d61f54ebf51ea2ea8a57140`, `0.8.6+mineru.9`): Added figure and footnote post-processing modules (`src/docvortex/postprocess/pdf_figures.py`, `src/docvortex/postprocess/pdf_footnotes.py`), updated page/paragraph post-processing, schema (`continues_from` in `schemas/middle-2.0.json`, `src/docvortex/schema.py`, `docs/JSON_PROTOCOL.md`), planner, EPUB/Structured Content renderers, and unit tests.
 
-### MinerU
+### MinerU (`4.4.3+jason.2`)
 
-- PDF layout/page-note restoration and adjacent figure caption splitting (`mineru/backend/analysis/pdf/`, `tests/unittest/test_pdf_adjacent_captions.py`, `tests/unittest/test_pdf_page_note_types.py`, `tests/unittest/test_pdf_inline_vlm_window.py`).
-- Content List V1/V2 figure/footnote rendering preservation (`mineru/render/_internal/content_list/`, `tests/unittest/test_content_list_render.py`, `tests/unittest/test_content_list_v2_render.py`).
-- Doclib cache artifact semantics and Windows Gradio URL assertion fix (`mineru/doclib/`, `tests/unittest/test_doclib_cache_semantics.py`, `tests/unittest/test_kit_gradio_conversion.py`).
-- Experiment scripts are tracked. All research inputs, inventories and outputs stay local.
+- **Production Hybrid PDF tier (`183c44c6`, `593b3461`)**: Added 5th `hybrid` PDF-only tier across `mineru.types`, `backend/analyze.py`, `parser/`, `api_server.py`, `doclib/`, `cli/`, and Gradio (`hybrid_candidate.py`, `layout_rescue.py` borderline text rescue, `paragraph_continuation.py` `SaTOnnxResolver`).
+- **Pinned offline SaT ONNX assets & Gradio workspace (`183c44c6`)**: Pinned `sat-3l-sm` and `sat-xlm-roberta-base` SHA-256-verified Hugging Face repos (`mineru/model/registry.py`, `mineru-kit models download/verify --tier hybrid`); added Gradio scan history, workspace provenance archive (`mineru/kit/gradio/archive.py`), and embedded Base64 Markdown export.
+- **Academic PDF replay & math recovery tools (`740bbdb0`, `a47f9147`)**: Tracked benchmark, review, and offline math-recovery scripts (`tools/`, `docs/proposals/`); kept private PDFs and outputs local.
+- **Base fork customizations (`9a857256`–`c5e75c2f`)**: PDF layout/page-note restoration, adjacent figure caption splitting, Content List V1/V2 figure/footnote preservation, and Doclib cache artifact semantics.
 
 ## Windows development and CI
 
@@ -47,7 +46,9 @@ WSL and Linux runtime fixes and CI are deferred. The shared Windows checkout may
 
 ## Release and rollback
 
-MinerU 4.4.3+jason.1 pairs with DocVortex 0.8.6+mineru.9. Use the MinerU tag personal/v4.4.3+jason.1 and DocVortex source tag build/docvortex-0.8.6+mineru.9. The historical asset tag v0.8.6+mineru.9 points to c526cf07. The published metadata records e8e03774 after two workflow-only commits. Preserve the old tag for existing downloads.
+The current release pair is **MinerU `4.4.3+jason.2`** (`personal/main`) paired with **DocVortex `0.8.6+mineru.10`** (commit `e0e2530d6987f7913c4ab48c60b38cec8b03b070`, tag/source tag `v0.8.6+mineru.10` in `downstream/compatibility.toml`).
+
+The previous rollback pair is **MinerU `4.4.3+jason.1`** (tag `personal/v4.4.3+jason.1`) paired with **DocVortex `0.8.6+mineru.9`** (source tag `build/docvortex-0.8.6+mineru.9`; historical asset tag `v0.8.6+mineru.9` points to `c526cf07` with metadata recording `e8e03774` after two workflow-only commits — preserve the old tag for existing downloads).
 
 For subsequent releases run the DocVortex Fork Release workflow manually on the selected commit. It verifies the source tag before publishing Windows and Linux x64 wheels. Run the generated update-docvortex.sh command with --dry-run first, review both hashes, then repeat without --dry-run. Run the checks above before tagging the MinerU commit. To roll back, check out the previous personal tag in a separate worktree and install its manifest in a new environment with a separate Doclib data directory.
 

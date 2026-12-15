@@ -8,7 +8,7 @@ The local run used MinerU at 2ee33117 and the editable DocVortex checkout at 6f3
 
 The parser now routes Hybrid through `mineru/backend/analysis/pdf/hybrid_candidate.py`. After page assembly, DocVortex projects roles and reading order, proposes paragraph links and calls MinerU's SaT resolver. The resolver can veto existing joins as well as rescue missing ones. A change in boundary text can change link decisions even when all boxes are identical. Keep the linker fixed during the OCR experiment.
 
-Before release, publish the Hybrid functions through DocVortex's declared public API, test a built wheel, and pin it in MinerU. Reconcile the seven tier contract assertions with the intended server ceilings. Test that a clean offline installation has the SaT model and tokenizer or produces an actionable error. The current resolver can fetch them on first use.
+The Hybrid APIs are now published through `docvortex.postprocess.hybrid`, pinned at `docvortex==0.8.6+mineru.10` (`e0e2530`), with reconciled tier contract tests and strict offline SaT verification (`require_sat_files()` raises `FileNotFoundError` rather than downloading on first use; prepare local SHA-256-verified assets via `mineru-kit models download --tier hybrid --source huggingface`).
 
 ## Reproduction and acceptance examples
 

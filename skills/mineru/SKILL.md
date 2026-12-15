@@ -26,7 +26,7 @@ Use this skill when the user asks an agent to:
 - Retrieve page or block images for visual inspection.
 - Keep stable references to document locations using `doc:{short_id}/tier:{tier}/page:{page_no}/block:{block_no}` locators.
 
-Use another tool only when the user explicitly requests it, the format is unsupported, the MinerU CLI is unavailable, or all user-approved MinerU recovery paths have failed. Treat recoverable engine and configuration errors, including `quality_tier_unavailable`, `no_engine`, `parse_server_unavailable`, and `remote_not_allowed`, as user-choice points rather than immediate authorization to fall back.
+Use another tool only when the user explicitly requests it, the format is unsupported, the MinerU CLI is unavailable, or all user-approved MinerU recovery paths have failed. Treat recoverable engine and configuration errors, including `quality_tier_unavailable`, `no_engine`, and `parse_server_unavailable`, as user-choice points rather than immediate authorization to fall back.
 
 ## Supported Inputs
 
@@ -47,7 +47,7 @@ Use MinerU for local document files such as:
 | MHTML web archive | `.mhtml`, `.mht` |
 | CSV / TSV | `.csv`, `.tsv` |
 
-PDF and images support every quality tier (`flash`, `basic`, `standard`, `advanced`). Office, HTML, MHTML, CSV, EPUB, and OFD files are parsed locally at the `flash` tier. MHTML is parsed as a whole document. Plain-text files (`.txt`, `.md`, `.markdown`, `.rst`, `.tex`) are not parsed; read them directly.
+PDF supports all five quality tiers (`flash`, `basic`, `standard`, `advanced`, `hybrid`). Images support `flash`, `basic`, `standard`, and `advanced`; `hybrid` is PDF-only. Office, HTML, MHTML, CSV, EPUB, and OFD files are parsed locally at the `flash` tier. MHTML is parsed as a whole document. Plain-text files (`.txt`, `.md`, `.markdown`, `.rst`, `.tex`) are not parsed; read them directly.
 
 MinerU is especially useful when documents contain OCR text, tables, formulas, figures, or complex page layouts.
 
@@ -274,7 +274,7 @@ mineru telemetry flush
 
 ## Quality Tiers
 
-MinerU has four tiers:
+MinerU has five tiers:
 
 | Tier | Chinese name | Quality and speed | Use for |
 |---|---|---|---|
@@ -282,12 +282,13 @@ MinerU has four tiers:
 | `basic` | 基础解析 | Basic quality; moderate speed | Private local reading or lower-resource local parsing |
 | `standard` | 标准解析 | Standard high quality; similar speed to `basic` on suitable hardware | Default for normal active reading and complex documents |
 | `advanced` | 高级解析 | Standard quality on ordinary documents and better quality on difficult documents; slowest | Difficult documents and maximum-quality work when the user accepts a longer wait |
+| `hybrid` | 混合解析 | PDF-only academic/complex-layout reconstruction (candidate layout + borderline text rescue + deterministic DocVortex projection + local `SaT` ONNX paragraph linking) | Multi-column papers and complex PDFs requiring high-precision paragraph, caption, and footnote continuity (requires verified offline SaT assets) |
 
 Default tier behavior:
 
 - Omit `--tier` when the user wants normal reading quality.
-- For parse-server based parsing, MinerU chooses `standard`, then `basic`; `advanced` is not selected implicitly, and `flash` is not a default final reading tier.
-- For `mineru read doc:{short_id}`, MinerU reads the best cached result rather than starting a new parse.
+- For parse-server based parsing, MinerU chooses `standard`, then `basic`; `advanced` and `hybrid` are not selected implicitly, and `flash` is not a default final reading tier.
+- For `mineru read doc:{short_id}`, MinerU reads the highest cached quality tier (`advanced` → `hybrid` → `standard` → `basic`) rather than starting a new parse.
 - If normal reading quality is unavailable, inspect `mineru server status --json`, then present the applicable choices to the user:
   - Use remote parsing with `--remote`, which uploads the document and requires explicit permission.
   - Start or configure a local parse server if the hardware supports it, which may require dependency and model downloads plus persistent configuration changes.
@@ -308,12 +309,13 @@ mineru parse "paper.pdf"
 mineru parse "paper.pdf" --tier basic
 mineru parse "paper.pdf" --tier standard
 mineru parse "paper.pdf" --tier advanced
+mineru parse "paper.pdf" --tier hybrid
 mineru parse "paper.pdf" --tier flash
 ```
 
 ## Model Engines with Extras
 
-MinerU use neural network models for local `basic`, `standard`, and `advanced` parsing.
+MinerU uses neural network models for local `basic`, `standard`, `advanced`, and `hybrid` parsing (`hybrid` additionally uses local SHA-256-verified Hugging Face `SaT` ONNX + tokenizer assets).
 To better support different hardwares, MinerU provide different model engines with two extras: `torch` and `full`.
 
 | Extra | Model engines installed | How to install |
@@ -365,7 +367,7 @@ Agent rules:
 
 ## Local Parse Server
 
-Use a local parse server when the user wants `basic`, `standard`, or `advanced` quality without sending the document to remote parsing.
+Use a local parse server when the user wants `basic`, `standard`, `advanced`, or `hybrid` quality without sending the document to remote parsing.
 
 ### Inspect Local Hardware
 
@@ -401,7 +403,7 @@ mineru server status --json
 
 ### Choose Local Tier
 
-Managed local parsing has two startup tiers: `basic` and `standard`. A Standard server provides `basic`, `standard`, and `advanced` request tiers. Advanced uses the same Standard dependencies, model set, and hardware setup; it differs only by spending more inference compute when the request selects `--tier advanced`.
+`parse_server.local.managed_tier` accepts `basic`, `standard`, `advanced`, or `hybrid`. A `basic` server provides `flash` and `basic`. A `standard` (or `hybrid`) server provides `flash`, `basic`, `standard`, and (when local `SaT` files pass SHA-256 verification) `hybrid`. Exposing `advanced` requires `managed_tier=advanced` (`flash`, `basic`, `standard`, `advanced`, and `hybrid` when `SaT` is verified). `hybrid` shares Standard's layout/VLM model engines plus the pinned offline `SaT` (`sat-3l-sm`) ONNX model.
 
 Please refer to the following rules to select a suitable extra and tier.
 
@@ -425,15 +427,16 @@ Mention `advanced` only when the user wants maximum quality and accepts the extr
 
 ### Configure Managed Parse Server
 
-First, download the models for the target startup tier (`basic`, or `standard`).
-Replace `<tier>` with `basic` or `standard`.
+First, download the models for the target tier (`basic`, `standard`, or `hybrid` — `advanced` shares `standard` models, while `hybrid` adds Hugging Face–only SHA-256-verified `sat-3l-sm` and `sat-xlm-roberta-base`):
 
 ```bash
 mineru-kit models download --tier <tier>
+# For hybrid (SaT assets are hosted on Hugging Face only):
+mineru-kit models download --tier hybrid --source huggingface
 mineru-kit models verify --tier <tier>
 ```
 
-Then, enable managed local parse server for the startup tier.
+Then, enable managed local parse server for the startup tier (`basic`, `standard`, `advanced`, or `hybrid`):
 
 ```bash
 mineru config set parse_server.local.managed_tier <tier>
@@ -444,7 +447,7 @@ mineru server status --json
 Rules:
 
 - Change local parse-server config or restart the server only when the user asks for or approves.
-- Download and verify models for the startup tier (`basic` or `standard`) before enabling managed mode.
+- Download and verify models for the target tier (`basic`, `standard`, or `hybrid`) before enabling managed mode.
 - Set `parse_server.local.managed_tier` before `parse_server.local.mode=managed`.
 - Poll `mineru server status --json` and use managed parsing only after the target tier is healthy.
 - If local quality parsing cannot start, do not add `--remote` automatically; ask the user first.
@@ -465,7 +468,7 @@ Use JSON when you need structured status, tier, content, and continuation:
 mineru parse "report.pdf" --json
 ```
 
-PDF page selection is shared across CLI, Doclib, API, Gradio and Python. See the [page-range syntax and historical result compatibility](docs/next/page-ranges.md). New requests use the current syntax; stored positive page ranges using ASCII `~` remain readable without rebuilding Doclib caches. Fullwidth `～` and negative page-number notation are not supported.
+PDF page selection is shared across CLI, Doclib, API, Gradio and Python. See the [page-range syntax and historical result compatibility](../../docs/next/page-ranges.md). New requests use the current syntax; stored positive page ranges using ASCII `~` remain readable without rebuilding Doclib caches. Fullwidth `～` and negative page-number notation are not supported.
 
 For a specific page range (1-based, inclusive; `r1` is the last page, `all` selects every page):
 
@@ -795,10 +798,7 @@ Errors use:
     "type": "engine_error",
     "code": "quality_tier_unavailable",
     "message": "...",
-    "param": "tier",
-    "retryable": false,
-    "user_action": "...",
-    "docs_url": null
+    "param": "tier"
   }
 }
 ```
@@ -806,8 +806,7 @@ Errors use:
 Agent rules:
 
 - Branch on `error.code`, not on prose in `message`.
-- Respect `retryable`.
-- Use `user_action` to decide the next command or user-facing suggestion.
+- Inspect `error.param` and `error.message` to identify the failing option or resource and present valid recovery choices.
 - Do not strip locator fields from parsed content; they are needed for continuation and citation.
 
 ## Error Recovery
@@ -817,7 +816,7 @@ Agent rules:
 When `quality_tier_unavailable` or `no_engine` is returned for an active document-reading request:
 
 1. Run `mineru server status --json` to inspect locally available tiers and parse-server state.
-2. If no local quality tier is available, follow [Assess Local Hardware](#assess-local-hardware). Do not treat an unconfigured or disabled local parse server as proof that the hardware is unsupported.
+2. If no local quality tier is available, follow [Inspect Local Hardware](#inspect-local-hardware). Do not treat an unconfigured or disabled local parse server as proof that the hardware is unsupported.
 3. Present the currently available tiers. If hardware was assessed, also present the detected hardware and each applicable local tier's hardware status. Then follow the tier-choice guidance in the Quality Tiers section.
 4. Stop and wait for the user to choose a recovery path.
 5. Run only the selected path. If that path fails, report the failure and return to this decision gate with the remaining applicable choices.
@@ -831,13 +830,12 @@ Use this table for common error codes:
 | `server_not_running` | MinerU background service is unavailable | Run `mineru server start`, then retry once |
 | `quality_tier_unavailable` | Normal reading quality is unavailable | Follow the Normal-Quality Recovery Gate; do not fall back automatically |
 | `no_engine` | Requested tier is unavailable locally | Follow the Normal-Quality Recovery Gate; do not fall back automatically |
-| `engine_unavailable` | Engine process unavailable | Retry if `retryable`; otherwise check `mineru server status` |
+| `engine_unavailable` | Engine process unavailable | Check `mineru server status --json`; retry if transient |
 | `parse_server_unavailable` | Parsing service cannot be reached | Check `mineru server status`; do not switch privacy boundary |
 | `tier_mismatch` | Requested tier unsupported | Ask user to choose a supported tier |
+| `tier_unsupported_for_file_type` | Requested tier is invalid for the file type (e.g., `hybrid` on an image, or quality tier on Office) | Switch to a supported tier (`flash` for Office/HTML/EPUB/OFD, or non-`hybrid` for images) |
 | `parse_failed` | MinerU could not parse the file | Report failure; suggest a different tier only if privacy rules allow |
 | `parse_timeout` | Parse exceeded timeout | Retry with longer `--wait`, inspect status, or use lower tier if user accepts |
-| `parse_oom` | Memory or VRAM exhausted | Suggest lower quality, smaller `--pages`, or remote only with permission |
-| `remote_not_allowed` | Remote might be needed but was not authorized | Ask user whether uploading is acceptable; do not add `--remote` yourself |
 | `invalid_api_key` | API key invalid | Ask user to set a valid key |
 | `quota_exceeded` | Remote quota exhausted | Suggest waiting or using local |
 | `rate_limit_exceeded` | Remote rate limit | Retry later if appropriate |
@@ -848,11 +846,11 @@ Use this table for common error codes:
 | `file_corrupted` | File cannot be read | Ask for a valid copy |
 | `page_range_invalid` | Bad PDF `--pages` value, or `--pages` used with any non-PDF input | Correct the PDF range or omit it for full-document parsing |
 | `parse_not_required` | The input is a directly readable text file | Read the source file directly; do not retry `mineru parse` |
-| `not_cached` / `cache_miss` | Requested cached content does not exist | Run `mineru parse` |
+| `not_cached` | Requested cached content does not exist | Run `mineru parse` |
 
 Retry rules:
 
-- Retry once for transient server startup or explicitly retryable errors.
+- Retry once for transient server startup or timeout errors (`server_not_running`, `server_busy`, `engine_unavailable`).
 - Do not retry parse failures indefinitely.
 - Do not change tier, pages, or remote/local privacy boundary without a reason.
 - Do not add `--remote` during recovery without user permission.
