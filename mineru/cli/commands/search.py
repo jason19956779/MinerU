@@ -19,11 +19,13 @@ FILE_EXTS = ", ".join(FILE_TYPE_BY_EXTENSION)
 def search_cmd(
     query: str = typer.Argument(..., help=t("Search query")),
     file_type: str | None = typer.Option(None, "--type", help=t("File type filter: {types}", types=FILE_TYPES)),
-    tier: Tier | None = typer.Option(None, "--tier", help=t("Exact search index tier: flash, basic, standard, advanced")),
+    tier: Tier | None = typer.Option(
+        None, "--tier", help=t("Exact search index tier: flash, basic, standard, advanced, hybrid")
+    ),
     min_tier: Tier | None = typer.Option(
         None,
         "--min-tier",
-        help=t("Minimum search index tier: flash, basic, standard, advanced"),
+        help=t("Minimum search index tier: flash, basic, standard, advanced, hybrid"),
     ),
     limit: int = typer.Option(20, "--limit", "-n", help=t("Max results")),
     offset: int = typer.Option(0, "--offset", help=t("Result offset")),

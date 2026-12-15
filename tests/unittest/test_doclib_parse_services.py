@@ -11,7 +11,10 @@ from pathlib import Path
 
 import pytest
 
+from PIL import Image
+
 from mineru.doclib.background.parse_worker import ParseWorkerPool
+from mineru.errors import InvalidRequestError
 from mineru.doclib.core.db import DatabaseManager
 from mineru.doclib.core.fts import FTSManager
 from mineru.doclib.rows import ParseRow
@@ -153,6 +156,36 @@ def test_worker_unexpected_execution_error_records_failure_and_unlocks(tmp_path:
             await pool._worker(0)
             row = await db.fetchone("SELECT status, locked_at, error_code, error_msg FROM parses")
             assert row == {"status": "failed", "locked_at": None, "error_code": "parse_failed", "error_msg": "x" * 500}
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_queue_rejects_hybrid_tier_for_images(tmp_path: Path) -> None:
+    """验证 Doclib 队列在入队阶段拒绝图片使用 hybrid 档位。"""
+
+    async def scenario() -> None:
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        try:
+            fts = FTSManager(db)
+            ingest = IngestService(db, fts, ConfigService(db), health=ParseServerHealth())
+            queue = ParseQueueService(
+                db,
+                fts,
+                str(tmp_path),
+                ingest_svc=ingest,
+                parse_lock_timeout_sec=60,
+                health=ingest.health,
+                latex_delimiters=LatexDelimitersConfig(),
+            )
+            image_path = tmp_path / "scan.png"
+            Image.new("RGB", (8, 8), "white").save(image_path)
+            with pytest.raises(InvalidRequestError) as exc_info:
+                await queue.request_parse(str(image_path), tier="hybrid")
+            assert exc_info.value.code == "tier_unsupported_for_file_type"
+            assert exc_info.value.param == "tier"
         finally:
             await db.close()
 

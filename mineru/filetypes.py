@@ -188,6 +188,11 @@ def is_flash_only_parse_extension(path_or_ext: str | Path) -> bool:
 
 
 def ensure_tier_supported_for_parse_extension(tier: Tier | None, path_or_ext: str | Path) -> None:
+    if tier == "hybrid":
+        if normalize_parse_extension(path_or_ext) in PDF_EXTENSIONS:
+            return
+        ext = normalize_parse_extension(path_or_ext)
+        raise ValueError(f"Tier 'hybrid' is only supported for PDF files; '{ext}' files cannot use tier 'hybrid'.")
     if tier not in QUALITY_TIERS or is_tiered_parse_extension(path_or_ext):
         return
     ext = normalize_parse_extension(path_or_ext)

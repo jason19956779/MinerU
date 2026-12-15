@@ -81,7 +81,7 @@ def parse_cmd(
     tier: Tier | None = typer.Option(
         None,
         "--tier",
-        help=t("Parse tier: flash, basic, standard, advanced (default: server decides)"),
+        help=t("Parse tier: flash, basic, standard, advanced, hybrid (default: server decides)"),
     ),
     pages: str = typer.Option(
         None,

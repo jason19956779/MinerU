@@ -102,7 +102,7 @@ def exclude_rules_remove(rule_id: int = typer.Argument(..., help=t("Rule id to r
 @parsing_rules_app.command("add", help=t("Add a parsing rule."))
 def parsing_rules_add(
     pattern: str = typer.Argument(..., help=t("Glob pattern to match")),
-    tier: Tier | None = typer.Option(None, "--tier", help=t("Parse tier: flash, basic, standard, advanced")),
+    tier: Tier | None = typer.Option(None, "--tier", help=t("Parse tier: flash, basic, standard, advanced, hybrid")),
     pages: str | None = typer.Option(None, "--pages", help=t("PDF pages, e.g. all, 1-10, or r3-r1 (counted from the end)")),
     remote: bool = typer.Option(False, "--remote", help=t("Allow remote parsing")),
     name: str | None = typer.Option(None, "--name", help=t("Rule name")),

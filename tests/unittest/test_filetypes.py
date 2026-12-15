@@ -20,6 +20,7 @@ from mineru.filetypes import (
     PAGE_RANGE_PARSE_EXTENSIONS,
     PARSEABLE_EXTENSIONS,
     TEXT_EXTENSIONS,
+    ensure_tier_supported_for_parse_extension,
     is_flash_only_parse_extension,
     is_page_range_parse_extension,
     is_tiered_parse_extension,
@@ -244,3 +245,11 @@ def test_mineru_kit_discovers_and_accepts_csv_inputs(tmp_path: Path) -> None:
     expanded = expand_input_paths([str(tmp_path)])
 
     assert expanded == [csv_path]
+
+
+def test_hybrid_tier_is_supported_for_pdf_only() -> None:
+    """验证 hybrid 档位仅支持 PDF，拒绝图片与 Office 等非 PDF 输入。"""
+    ensure_tier_supported_for_parse_extension("hybrid", "paper.pdf")
+    for non_pdf in ("scan.png", "scan.jpg", "notes.docx"):
+        with pytest.raises(ValueError, match="only supported for PDF"):
+            ensure_tier_supported_for_parse_extension("hybrid", non_pdf)

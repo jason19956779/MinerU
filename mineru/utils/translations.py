@@ -35,7 +35,7 @@ ZH_MESSAGES: dict[str, str] = {
     "Python version: {version}": "Python 版本: {version}",
     "Written to {path}": "已写入 {path}",
     "No renderable content in requested pages.": "请求的页面中没有可渲染内容。",
-    "Parse tier: flash, basic, standard, advanced": "解析档位: flash、basic、standard、advanced",
+    "Parse tier: flash, basic, standard, advanced, hybrid": "解析档位: flash、basic、standard、advanced、hybrid",
     "Scan failed: {code} {msg}": "扫描失败: {code} {msg}",
     # ------------------------------------------------------------- mineru 根
     "MinerU — your personal document center, built for agents": "MinerU — 你的个人文档中心,为 agent 而建",
@@ -47,8 +47,8 @@ ZH_MESSAGES: dict[str, str] = {
     "Invalidate cached parse results so the next run parses again.": "使缓存的解析结果失效,下次运行时重新解析。",
     # ----------------------------------------------------------------- parse
     "Path to the document file": "文档文件路径",
-    "Parse tier: flash, basic, standard, advanced (default: server decides)": (
-        "解析档位: flash、basic、standard、advanced(默认由服务端决定)"
+    "Parse tier: flash, basic, standard, advanced, hybrid (default: server decides)": (
+        "解析档位: flash、basic、standard、advanced、hybrid(默认由服务端决定)"
     ),
     "PDF pages: '1-5,8', 'r3-r1' (counted from the end), or 'all'; default: first 10 pages": (
         "PDF 页码: '1-5,8'、'r3-r1'(倒数页码)或 'all';默认前 10 页"
@@ -128,8 +128,12 @@ ZH_MESSAGES: dict[str, str] = {
     # ---------------------------------------------------------------- search
     "Search query": "搜索词",
     "File type filter: {types}": "文件类型过滤: {types}",
-    "Exact search index tier: flash, basic, standard, advanced": "精确的搜索索引档位: flash、basic、standard、advanced",
-    "Minimum search index tier: flash, basic, standard, advanced": "最低搜索索引档位: flash、basic、standard、advanced",
+    "Exact search index tier: flash, basic, standard, advanced, hybrid": (
+        "精确的搜索索引档位: flash、basic、standard、advanced、hybrid"
+    ),
+    "Minimum search index tier: flash, basic, standard, advanced, hybrid": (
+        "最低搜索索引档位: flash、basic、standard、advanced、hybrid"
+    ),
     "Max results": "最大结果数",
     "Filename search query": "文件名搜索词",
     "File extension filter: {exts}": "文件扩展名过滤: {exts}",

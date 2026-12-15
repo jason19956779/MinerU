@@ -12,6 +12,7 @@ from docvortex.options import LatexDelimitersConfig
 from ...errors import InvalidRequestError, MineruError
 from ...filetypes import (
     PAGE_RANGE_PARSE_EXTENSIONS,
+    PDF_EXTENSIONS,
     TEXT_EXTENSIONS,
     TIERED_PARSE_EXTENSIONS,
 )
@@ -166,6 +167,12 @@ class ParseQueueService:
             raise InvalidRequestError(
                 "tier_unsupported_for_remote",
                 "--remote does not support tier 'flash'; use --tier basic, --tier standard, or --tier advanced.",
+                "tier",
+            )
+        if tier == "hybrid" and ext not in PDF_EXTENSIONS:
+            raise InvalidRequestError(
+                "tier_unsupported_for_file_type",
+                f"Tier 'hybrid' is only supported for PDF files; '{ext}' files cannot use --tier hybrid.",
                 "tier",
             )
         if tier in QUALITY_TIERS and ext not in TIERED_PARSE_EXTENSIONS:
