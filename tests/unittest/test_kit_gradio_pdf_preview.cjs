@@ -154,4 +154,13 @@ invoke("prepared", JSON.stringify({ ...earlyTicket, pdf: derived, replace_previe
 assert.equal(state.frame, null);
 invoke("source", early, early, viewer);
 assert.equal(new URLSearchParams(new URL(state.frame.src).hash.slice(1)).get("file"), new URL(derived.url, location).href);
-console.log("Persistent PDF, local upload identity, image preparation and URL checks passed");
+// A restored run must use its own PDF coordinates and the new source identity.
+invoke("restore", serverPdf, early, null, "saved-run");
+assert.deepEqual([...activations.at(-1)], ["saved-run", earlyTicket.id]);
+assert.equal(state.file, serverPdf);
+invoke("prepared", JSON.stringify({ ...earlyTicket, pdf: derived, replace_preview: true }));
+assert.equal(state.file, serverPdf);
+invoke("begin");
+invoke("restore", derived, early, null, "stale-run");
+assert.equal(state.file, serverPdf);
+console.log("Persistent PDF, History, local upload identity, image preparation and URL checks passed");

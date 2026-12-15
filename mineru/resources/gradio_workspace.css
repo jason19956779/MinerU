@@ -1,0 +1,199 @@
+/* Compact document workspace. The parent grid owns the viewport; only documents scroll. */
+.gradio-container:has(.mineru-toolbar) {
+    max-width: none !important; padding: 0 !important; margin: 0 !important;
+    --mu-line: #dce1e9; --mu-muted: #667388; --mu-paper: #fff; --mu-bg: #f1f4f8; --mu-action: #d64b12;
+    --mu-height: max(410px, calc(100dvh - 80px));
+    --mineru-preview-content-height: calc(var(--mu-height) - 48px);
+    --mineru-pdf-page-height: var(--mineru-preview-content-height);
+    background: var(--mu-bg);
+}
+.dark .gradio-container:has(.mineru-toolbar) {
+    --mu-line:#363e4c; --mu-muted:#a4afbe; --mu-paper:#1d232d; --mu-bg:#141921; --mu-action:#ff9058;
+}
+.gradio-container .main:has(.mineru-toolbar) {width:100%!important;max-width:none!important;padding:0!important;margin:0!important}
+.contain > .column:has(> .mineru-toolbar) {gap:10px!important}
+.gradio-container:has(.mineru-toolbar) footer { display:none }
+.mineru-toolbar, .mineru-source-bar {
+    display:flex !important; align-items:center !important; flex-wrap:nowrap !important;
+    background:var(--mu-paper); border-bottom:1px solid var(--mu-line); gap:12px !important;
+}
+.mineru-toolbar {
+    min-height:60px; padding:10px 18px; z-index:60; position:relative; overflow:visible !important;
+}
+.mineru-toolbar > .form:empty {display:none!important}
+.mineru-toolbar > *, .mineru-source-bar > * { min-width:0 !important; flex:0 0 auto !important; width:auto !important }
+.mineru-toolbar .block, .mineru-source-bar .block, .mineru-toolbar .form, .mineru-source-bar .html-container {
+    padding:0 !important; border:none !important; box-shadow:none !important; background:transparent !important;
+    overflow:visible !important;
+}
+.mineru-toolbar summary, .mineru-recent summary {
+    display:flex; align-items:center; list-style:none; cursor:pointer; white-space:nowrap; user-select:none;
+}
+.mineru-toolbar summary::-webkit-details-marker, .mineru-recent summary::-webkit-details-marker {display:none}
+.mineru-about summary { font-size:19px; letter-spacing:-.6px; font-weight:750; gap:8px; margin-right:6px }
+.mineru-about summary b { color:var(--mu-action)!important; margin-left:-4px; font-weight:700 }
+.mineru-about-content, .mineru-recent-list, .mineru-pages-menu .mineru-kit-page-range {
+    position:absolute !important; top:calc(100% + 9px); z-index:65; border-radius:12px;
+    background:var(--mu-paper) !important; border:1px solid var(--mu-line);
+    box-shadow:0 12px 40px #0d233829; width:min(356px, 92vw) !important; right:0;
+}
+.mineru-about-content { left:0; right:auto; width:min(720px,92vw)!important; max-height:80vh;overflow:auto }
+.mineru-toolbar .mineru-tier-capsule { padding:0; border:none;background:transparent }
+.mineru-toolbar .mineru-tier-heading {display:flex;gap:2px}
+.mineru-toolbar .mineru-tier-current, .mineru-toolbar .mineru-tier-title, .mineru-toolbar .mineru-tier-options,
+.mineru-toolbar .mineru-tier-reset, .mineru-toolbar .status-panel-title {display:none !important}
+.mineru-tier-select, .mineru-toolbar .mineru-pages-toggle, .mineru-toolbar .mineru-convert-button {
+    font:inherit; font-size:14px; height:36px; padding:0 12px; cursor:pointer; border-radius:8px;
+    color:var(--body-text-color); background:var(--mu-paper); border:1px solid var(--mu-line); white-space:nowrap;
+}
+.mineru-toolbar .mineru-tier-select { appearance:auto!important; padding:0 10px!important; background-image:none!important; font-weight:550 }
+.mineru-toolbar .mineru-pages-trigger > *, .mineru-toolbar .mineru-status-panel .html-container {padding:0!important}
+.mineru-toolbar .mineru-pages-toggle {padding:0 12px!important; margin:0!important}
+.mineru-toolbar .mineru-pages-trigger {height:36px!important}
+.mineru-toolbar .mineru-convert-button {
+    min-width:96px !important; min-height:36px; font-weight:600; background:#dc5019; color:white; border:none;
+}
+.mineru-toolbar .mineru-convert-button:hover:not(:disabled) {background:#bf420f}
+.mineru-toolbar .mineru-convert-button:disabled {opacity:.56}
+.mineru-toolbar .mineru-force-ocr {white-space:nowrap}
+.mineru-toolbar .mineru-force-ocr .info-text {display:none!important}
+.mineru-toolbar .mineru-force-ocr label {margin:0!important; font-size:14px}
+.mineru-toolbar .mineru-force-ocr input {accent-color:var(--mu-action)}
+.mineru-pages-menu { position:relative; gap:0 !important; overflow:visible !important }
+.mineru-pages-menu:not(:has([data-range-visible="true"])) {display:none!important}
+.mineru-pages-menu:not(.is-open) .mineru-kit-page-range {display:none!important}
+.mineru-pages-menu .mineru-kit-page-range { padding:16px !important; min-width:0 !important }
+.mineru-toolbar > .mineru-status-panel {flex:1 1 0 !important; min-width:0!important}
+.mineru-toolbar .status-steps-panel {
+    padding:0 4px; border:none; background:none; display:flex; align-items:center; justify-content:center; gap:14px;
+}
+.mineru-toolbar .status-steps-list {display:flex;flex:none;gap:clamp(8px,1vw,20px); justify-content:center; white-space:nowrap}
+.mineru-toolbar .status-step {gap:5px}
+.mineru-toolbar .status-label {font-size:12px}
+.mineru-toolbar .status-latest {border:none;margin:0;padding:0; font-size:12px;line-height:16px;max-width:100%;overflow-wrap:anywhere}
+.mineru-toolbar .status-latest:has([data-mineru-i18n-key="status_idle_hint"]) {display:none}
+.mineru-kit-workspace {
+    display:grid!important; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px!important;
+    padding:0 10px 10px; align-items:stretch!important;
+}
+.mineru-kit-workspace > .mineru-kit-preview, .mineru-kit-workspace > .mineru-kit-results {
+    position:relative; min-width:0!important; min-height:0 !important; height:var(--mu-height) !important;
+    padding:0!important; gap:0!important; border:1px solid var(--mu-line); border-radius:10px;
+    background:var(--mu-paper);overflow:visible!important;
+}
+.mineru-kit-workspace > .mineru-kit-preview:has(iframe) {min-height:0!important;overflow:visible!important}
+.mineru-source-bar {
+    height:46px;flex:0 0 46px!important; gap:4px!important; padding:0 10px 0 16px;
+    border-radius:10px 10px 0 0;position:relative;z-index:42;
+}
+.mineru-source-bar .mineru-source-title {flex:1 1 0!important;font-weight:600; font-size:14px}
+.mineru-source-bar #mineru-kit-clear, .mineru-recent summary {
+    font-size:14px; font-weight:500; min-height:32px; height:32px; padding:0 10px;
+    gap:6px; color:var(--body-text-color); border:0; border-radius:6px; box-shadow:none; background:none;
+}
+.mineru-source-bar #mineru-kit-clear:hover, .mineru-recent summary:hover, .mineru-recent[open] summary,
+.mineru-recent-list button:hover, .mineru-pages-toggle:hover {background:var(--mu-bg)}
+.mineru-recent-list {padding:10px;max-height:65vh;overflow:auto}
+.mineru-recent-list > span {display:block;font-size:13px;color:var(--mu-muted);padding:8px}
+.mineru-recent-list button {display:flex;gap:12px;width:100%;text-align:left;padding:10px;font-size:13px;cursor:pointer;border-radius:6px}
+.mineru-recent-items span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.mineru-recent-items time {color:var(--mu-muted);font-size:12px}
+.mineru-recent-list {width:min(500px,92vw)!important}
+.mineru-recent-list > button {color:var(--mu-action)}
+.mineru-recent-list:has(.mineru-recent-items:empty) > button,
+.mineru-recent-list:has(.mineru-recent-items:empty) > span:nth-child(2),
+.mineru-recent-list:has(.mineru-recent-items button) > span:first-child {display:none}
+.mineru-kit-workspace .mineru-kit-preview > .block {
+    height:auto !important; min-height:0!important; max-height:none!important;
+    flex:1 1 0!important; border:0; border-radius:0 0 10px 10px;
+}
+.mineru-kit-workspace .mineru-kit-preview > .mineru-upload-file {
+    padding:16px !important; background:none; display:flex; flex-direction:column;
+}
+.mineru-upload-file .html-container, .mineru-upload-file .prose {display:flex;flex-direction:column; flex:1;min-height:0;padding:0!important}
+.mineru-upload-file .mineru-upload-target {
+    height:100%;flex:1; background:var(--mu-bg); border:1.5px dashed var(--mu-line);border-radius:10px;
+}
+.mineru-upload-file .mineru-upload-target:hover {border-color:var(--mu-action)}
+.mineru-upload-file .mineru-upload-empty {gap:6px;color:var(--mu-muted);font-size:14px}
+.mineru-upload-file .mineru-upload-empty strong {font-size:20px;color:var(--body-text-color);font-weight:600}
+.mineru-upload-empty .mineru-drop-icon {color:var(--mu-action)!important;stroke:var(--mu-action)!important;margin-bottom:12px}
+.mineru-choose {margin:14px 0 12px; background:var(--mu-paper);border:1px solid var(--mu-line);border-radius:8px;
+    font-weight:600; padding:9px 19px; color:var(--body-text-color);box-shadow:0 2px 3px #15263a09}
+.mineru-upload-file .mineru-upload-actions, .mineru-upload-file .mineru-upload-remove {display:none}
+.mineru-kit-preview:has(.mineru-upload-target:not([hidden])) .mineru-kit-generic-preview {display:none!important}
+.mineru-kit-workspace .mineru-kit-preview > .mineru-upload-file:has(.mineru-upload-target[hidden]) {
+    position:absolute!important;top:5px;left:12px;right:190px;width:auto!important;z-index:43;
+    height:36px!important; padding:0!important;border-radius:6px; overflow:visible!important; background:var(--mu-paper);
+}
+.mineru-kit-preview:has(.mineru-upload-target[hidden]) .mineru-source-title {visibility:hidden}
+.mineru-upload-file .mineru-upload-file-row {height:36px;min-height:0;padding:0;gap:6px;border:none;background:none}
+.mineru-upload-file .mineru-upload-meta {display:none}
+.mineru-upload-file .mineru-upload-file-icon {transform:scale(.8)}
+.mineru-upload-file .mineru-upload-status:not(:empty), .mineru-upload-file .mineru-upload-retry:not([hidden]) {
+    background:var(--mu-paper);padding:8px;border:1px solid var(--mu-line);border-radius:6px;
+}
+.mineru-kit-preview:has(.mineru-upload-target[hidden]) #mineru-kit-examples {display:none}
+.mineru-kit-workspace #mineru-kit-examples {flex:0 1 auto!important;max-height:20%;overflow:auto}
+.mineru-kit-results > .mineru-markdown-tabs {gap:0!important}
+.mineru-kit-results > .mineru-markdown-tabs > .tab-wrapper {
+    width:100%!important;display:flex;justify-content:center;
+    height:46px; box-sizing:border-box; padding:5px 10px 0;border-bottom:1px solid var(--mu-line);
+}
+.mineru-kit-results .tab-wrapper [role="tablist"] {justify-content:center}
+.mineru-kit-results > .mineru-result-info {
+    position:absolute!important;left:12px;top:0;height:46px;display:flex;align-items:center;
+    width:auto!important;min-width:0!important;z-index:2;pointer-events:none;
+}
+.mineru-result-settings {color:var(--mu-muted);font-size:13px;font-weight:600}
+@media (max-width:1100px) {
+    .mineru-result-settings {display:block;max-width:84px;line-height:15px;font-size:11px}
+}
+.mineru-kit-results > .mineru-kit-download-menu {top:7px;right:8px}
+.mineru-kit-results .mineru-markdown-output {padding:0!important; border-width:0!important; border-radius:0 0 10px 10px}
+.mineru-kit-results [role="tabpanel"] > .column {gap:0!important}
+.mineru-kit-results .mineru-result-empty {
+    position:absolute; inset:0; pointer-events:none; display:grid;place-items:center; border-width:0!important; background:transparent;
+}
+.mineru-result-hint, .mineru-result-hint span, .mineru-upload-empty > span[data-mineru-i18n-key] {color:var(--mu-muted)!important}
+.mineru-result-hint {display:flex;flex-direction:column;align-items:center;gap:14px;color:var(--mu-muted);font-size:14px}
+.mineru-kit-results:has(.mineru-rendered-html-frame) .mineru-result-empty {display:none!important}
+@media (max-width:1520px) {
+    .mineru-toolbar .status-steps-list {gap:8px}
+    .mineru-toolbar .status-step {gap:4px}
+}
+@media (min-width:901px) and (max-width:1340px), (max-width:730px) {
+    .mineru-toolbar .status-step:not(.is-active) .status-label {display:none}
+    .mineru-toolbar .status-steps-list {gap:14px}
+}
+@media (min-width:901px) and (max-width:1120px), (max-width:490px) {
+    .mineru-toolbar .status-steps-panel {gap:8px}
+    .mineru-toolbar .status-steps-list {gap:7px}
+    .mineru-toolbar .status-step .status-label {display:none}
+    .mineru-toolbar .status-latest {font-family:inherit!important; font-variant-numeric:tabular-nums}
+}
+@media (min-width:901px) and (max-width:980px), (max-width:350px) {
+    .mineru-toolbar .status-steps-list {gap:5px}
+    .mineru-toolbar .status-latest {font-size:11px}
+}
+@media (max-width:900px) {
+    .mineru-kit-workspace {grid-template-columns:1fr; --mu-height:max(410px,72dvh);--mineru-preview-content-height:calc(var(--mu-height) - 48px)}
+    .mineru-toolbar {flex-wrap:wrap!important; gap:6px!important;padding:8px}
+    .mineru-toolbar > .mineru-status-panel {order:5;flex-basis:100%!important}
+    .mineru-toolbar .mineru-convert-button {margin-left:auto;min-width:74px!important}
+    .mineru-pages-menu .mineru-kit-page-range {position:fixed!important;top:98px;right:4vw}
+}
+@media (max-width:460px) {
+    .mineru-kit-results > .mineru-result-info {left:0;padding:0!important}
+    .mineru-result-settings {max-width:68px}
+    .mineru-kit-results > .mineru-kit-download-menu {width:38px!important;right:4px}
+    .mineru-kit-download-icon span {display:none}
+    .mineru-kit-results .tab-wrapper button {padding-inline:6px!important;font-size:12px}
+}
+@media (max-width:740px) {
+    .mineru-toolbar .mineru-tier-device {display:none!important}
+    .mineru-toolbar .mineru-pages-menu {order:3}
+    .mineru-toolbar .mineru-convert-button {order:4}
+    .mineru-toolbar .mineru-about summary {font-size:16px;gap:5px;margin:0}
+    .mineru-kit-workspace {padding:0 5px 5px}
+}

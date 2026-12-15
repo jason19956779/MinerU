@@ -44,7 +44,7 @@ function createUi(limit = 20, availableTiers = tiers) {
             state.a = JSON.parse(result[0].value).handle_a;
             state.b = JSON.parse(result[0].value).handle_b;
             if (result[3].__type__ !== "update") state.previous = JSON.parse(result[3]);
-            if ("value" in result[6]) state.position = result[6].value;
+            if ("value" in result[7]) state.position = result[7].value;
             state.tierSelection = JSON.parse(result[8]);
             state.start = result[9].value;
             state.end = result[10].value;
@@ -56,6 +56,18 @@ function createUi(limit = 20, availableTiers = tiers) {
             return this.step("metadata", { metadata: { path: filename, page_count: count, error: "" } });
         },
     };
+}
+
+{
+    const ui = createUi(20, [...tiers, "hybrid"]);
+    ui.step("tier", { position: 4 });
+    const out = ui.upload(22);
+    assert.equal(out[6].value, 2); // Public API slider retains the underlying Standard position.
+    assert.equal(out[7].value, 4);
+    assert.equal(out[7].props.selected_tier, "hybrid");
+    const image = ui.upload(1, "/scan.png");
+    assert.equal(image[7].props.image_input, true);
+    assert.equal(image[7].props.selected_tier, "standard");
 }
 
 // 所有轻量格式（含大写后缀）锁定 Flash；连续上传和残留输入不能覆盖原先选择。
@@ -126,7 +138,7 @@ for (const availableTiers of [["standard"], ["basic", "standard", "advanced"], [
     assert.equal(out[6].value, 3);
     assert.equal(out[4].interactive, false);
     assert.match(out[1], /data-range-visible="true"/);
-    assert.match(out[1], /正在读取/);
+    assert.match(out[1], /Reading PDF page count/);
     assert.equal(out[2], "");
     assert.equal(out[5].visible, false);
     out = ui.step("metadata", { metadata: { path: "/report.pdf", page_count: 100, error: "" } });
@@ -153,8 +165,8 @@ function assertSelection(result, a, b, startHandle) {
     assert.equal(state.start_handle, startHandle);
     assert.equal(JSON.parse(result[0].value).start_handle, startHandle);
     assert.equal(result[2], start === end ? String(start) : `${start}-${end}`);
-    assert(result[1].includes(`>${end - start + 1}</span> / ${state.page_count} 页`));
-    assert(result[1].includes(start === end ? `第 ${start} 页` : `第 ${start}–${end} 页`));
+    assert(result[1].includes(`>${end - start + 1}</span> / ${state.page_count} pages`));
+    assert(result[1].includes(start === end ? `Page ${start}` : `Pages ${start}–${end}`));
     assert(result[1].includes(`data-start-handle="${startHandle}"`));
     assert.equal(result[9].value, start);
     assert.equal(result[10].value, end);
@@ -165,7 +177,7 @@ assert.match(ui.step("file")[1], /data-range-visible="false"/);
 let out = ui.step("file", { file: { path: "/report.pdf" } });
 assert.equal(out[4].interactive, false);
 assert.match(out[1], /data-range-visible="true"/);
-assert.match(out[1], /正在读取/);
+assert.match(out[1], /Reading PDF page count/);
 assert.equal(out[5].visible, false);
 assert.equal(JSON.parse(out[0].value).page_count, 0);
 out = ui.upload(100);
@@ -242,7 +254,7 @@ ui = createUi();
 ui.step("file", { file: { path: "/bad.pdf" } });
 out = ui.step("metadata", { metadata: { path: "/bad.pdf", page_count: 0, error: "<bad>" } });
 assert.equal(out[4].interactive, false);
-assert.match(out[1], /无法读取页数/);
+assert.match(out[1], /Page count unavailable/);
 assert.equal(out[5].value, "&lt;bad&gt;");
 out = ui.step("tier", { position: 0 });
 assert.equal(out[4].interactive, false);
@@ -252,7 +264,7 @@ assert.equal(out[5].value, "&lt;bad&gt;");
 // 精确输入与滑块共用物理端点；快捷选择一次恢复两端，包含已交叉和单页上限。
 ui = createUi();
 out = ui.upload(48);
-assert.equal(out[11].value, "前 20 页");
+assert.equal(out[11].value, "First 20");
 assertSelection(ui.step("end", { end: 30 }), 11, 30, "a");
 assertSelection(ui.step("start", { start: 5 }), 5, 24, "a");
 assertSelection(ui.step("start", { start: 10 }), 10, 24, "a");
@@ -264,12 +276,12 @@ assertSelection(ui.step("preset"), 1, 20, "a");
 assertSelection(ui.step("end", { end: 999 }), 29, 48, "a");
 assertSelection(ui.step("start", { start: 0 }), 1, 20, "a");
 ui = createUi(null);
-assert.equal(ui.upload(48)[11].value, "全部");
+assert.equal(ui.upload(48)[11].value, "All");
 ui.step("end", { end: 20 });
 assertSelection(ui.step("preset"), 1, 48, "a");
 ui = createUi(20);
 out = ui.upload(12);
-assert.equal(out[11].value, "全部");
+assert.equal(out[11].value, "All");
 out = ui.upload(1, "/single.pdf");
 assert.equal(out[9].interactive, false);
 assert.equal(out[10].maximum, 1);

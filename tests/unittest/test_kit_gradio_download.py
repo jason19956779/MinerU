@@ -139,7 +139,7 @@ def test_download_event_chain_and_pdf_transport(tmp_path: Path) -> None:
     assert reset_dependency["outputs"][0] not in reset_on_upload["outputs"]
     assert reset_on_upload["js"] and reset_on_upload["backend_fn"] is False
     handlers = [fn for fn in app.fns.values() if fn.name == "handler"]
-    assert len(handlers) == 7
+    assert len(handlers) == 8
     dependencies = {dep["id"]: dep for dep in app.config["dependencies"]}
     files = []
     for handler in handlers:
@@ -155,7 +155,7 @@ def test_download_event_chain_and_pdf_transport(tmp_path: Path) -> None:
         assert success["trigger_only_on_success"] is True
         assert success["backend_fn"] is False and success["queue"] is False
         assert success["inputs"][:2] == [file._id, receipt._id]
-    assert len(set(files)) == 7
+    assert len(set(files)) == 8
 
 
 def test_frontend_download_lifecycle() -> None:

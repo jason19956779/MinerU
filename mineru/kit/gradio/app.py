@@ -54,7 +54,7 @@ from .status import (
     status_html as _status_html,
 )
 
-_DOWNLOAD_FORMATS: tuple[tuple[str, str], ...] = (
+_API_DOWNLOAD_FORMATS: tuple[tuple[str, str], ...] = (
     ("markdown", "Markdown"),
     ("json", "JSON"),
     ("html", "HTML"),
@@ -63,8 +63,15 @@ _DOWNLOAD_FORMATS: tuple[tuple[str, str], ...] = (
     ("epub", "EPUB"),
     ("pdf", "PDF"),
 )
+# Preserve the public conversion endpoint's output arity and button order.
+_DOWNLOAD_FORMATS = (
+    ("markdown", "Markdown (ZIP + images)"),
+    ("markdown_base64", "Markdown (Base64 images)"),
+    *_API_DOWNLOAD_FORMATS[1:],
+)
 # 下载图标采用统一线宽：Markdown 标记、JSON 花括号、HTML 标签、文档、公式、书籍和 PDF 文件。
 _DOWNLOAD_ICON_PATHS: dict[str, str] = {
+    "markdown_base64": "M3 17V7l4 5 4-5v10M15 9h6v6h-6z",
     "markdown": "M3 17V7l4 5 4-5v10M15 13l3 4 3-4M18 7v10",
     "json": "M9 4H7a2 2 0 0 0-2 2v3a3 3 0 0 1-2 3 3 3 0 0 1 2 3v3a2 2 0 0 0 2 2h2"
     "M15 4h2a2 2 0 0 1 2 2v3a3 3 0 0 0 2 3 3 3 0 0 0-2 3v3a2 2 0 0 1-2 2h-2",
@@ -108,7 +115,7 @@ _KIT_MENU_CSS = """
 .mineru-kit-download-notice:not(:has([role="alert"])) { display: none !important; }
 /* 只缩窄 Gradio 6 的标题行，让正文继续占满结果栏。 */
 .mineru-kit-results > .mineru-markdown-tabs > .tab-wrapper {
-    width: calc(100% - var(--mineru-download-trigger-width) - 8px);
+    width: 100%;
     margin-bottom: 0 !important;
 }
 .mineru-kit-results > .mineru-kit-download-menu {
@@ -265,7 +272,7 @@ def _render_upload(file_types: list[str]) -> str:
     """渲染动作图标空状态和紧凑文件条，双语标记只作用于文字叶节点。"""
     template = _resource_text("gradio_upload.html")
     template = template.replace("{{ACCEPT}}", html.escape(",".join(file_types), quote=True))
-    template = template.replace("{{UPLOAD_LABEL}}", html.escape(MESSAGES["upload_drop"][1], quote=True))
+    template = template.replace("{{UPLOAD_LABEL}}", html.escape(MESSAGES["upload_drop"][0], quote=True))
     for key in ("upload_choose", "upload_drag", "upload_paste", "upload_document", "upload_image", "upload_or"):
         template = template.replace("{{" + key.upper() + "}}", localized_text(key))
     return template
@@ -398,6 +405,7 @@ def build_gradio_app(
     upload_context.__annotations__["request"] = gr.Request
     examples = _example_files(file_types) if enable_example else []
     app_css = _resource_text("gradio_app.css") + _resource_text("gradio_tier.css") + _KIT_MENU_CSS + _download_icon_css()
+    app_css += _resource_text("gradio_workspace.css")
     i18n = gr.I18n(**translations())
     app_js = (
         _resource_text("gradio_app.js")
@@ -413,6 +421,7 @@ def build_gradio_app(
     app_js = app_js.replace("__MINERU_TRACE__", _resource_text("gradio_trace.js"))
     app_js = app_js.replace("__MINERU_PDF_PREVIEW__", _resource_text("gradio_pdf_preview.js"))
     # 等待限制放在生成器内部，使其他会话也能立即显示本地排队状态。
+    recent_runs: dict[str, dict[str, dict[str, Any]]] = {}
     conversions = SessionConversions(conversion_concurrency=conversion_concurrency)
     conversion_service = ConversionService(
         client,
@@ -422,73 +431,65 @@ def build_gradio_app(
         slot=conversions.slot,
         document_io=document_io,
     )
+    scan_choices = conversion_service.tier_choices
 
     with gr.Blocks() as demo:
-        # Header 自行定义排版，避免 Gradio 的按钮字体与链接下划线覆盖设计。
-        gr.HTML(
-            _render_header(),
-            elem_classes=["mineru-header-html"],
-            js_on_load=f"({_resource_text('gradio_header.js')})({{element}})",
-            apply_default_css=False,
-        )
-        with gr.Row(elem_classes=["mineru-kit-workspace"]):
-            with gr.Column(scale=2, min_width=280, elem_classes=["mineru-kit-control", "mineru-control-column"]):
-                input_file = gr.File(
-                    label=i18n("mineru.upload"),
-                    file_types=file_types,
-                    file_count="single",
-                    type="filepath",
-                    visible=False,
-                )
-                upload_control = gr.HTML(
-                    value="",
-                    html_template=_render_upload(file_types),
-                    js_on_load="("
-                    + _resource_text("gradio_upload.js")
-                    + ")({element, props, server, accepted: "
-                    + json.dumps(file_types)
-                    + ", imageExtensions: "
-                    + json.dumps(sorted(IMAGE_EXTENSIONS))
-                    + "})",
-                    server_functions=[upload_context],
-                    elem_classes=["mineru-upload-file"],
-                )
-                tier_control = gr.HTML(
-                    value=tier_choices.index(preferred_tier),
-                    html_template=_resource_text("gradio_tier.html"),
-                    js_on_load=(
-                        f"({_resource_text('gradio_tier.js')})"
-                        f"({{element, props, trigger, watch, server, tiers: {json.dumps(tier_choices)}, "
-                        f"defaultIndex: {tier_choices.index(preferred_tier)}}})"
-                    ),
-                    server_functions=[read_runtime_device],
-                    selected_tier=preferred_tier,
-                    locked=False,
+        with gr.Row(elem_classes=["mineru-toolbar"]):
+            gr.HTML(
+                '<details class="mineru-about"><summary><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">'
+                '<rect width="28" height="28" rx="8" fill="#fa6628"/><path d="M6 20V8l8 9 8-9v12" fill="none" '
+                'stroke="white" stroke-width="3" stroke-linejoin="round"/></svg>MinerU <b>4+</b></summary>'
+                '<div class="mineru-about-content">' + _render_header() + "</div></details>",
+                elem_classes=["mineru-header-html"],
+                js_on_load=f"({_resource_text('gradio_header.js')})({{element}})",
+                apply_default_css=False,
+            )
+            tier_control = gr.HTML(
+                value=tier_choices.index(preferred_tier),
+                html_template=_resource_text("gradio_tier.html"),
+                js_on_load=(
+                    f"({_resource_text('gradio_tier.js')})"
+                    f"({{element, props, trigger, watch, server, tiers: {json.dumps(scan_choices)}, "
+                    f"defaultIndex: {tier_choices.index(preferred_tier)}}})"
+                ),
+                server_functions=[read_runtime_device],
+                selected_tier=preferred_tier,
+                image_input=False,
+                locked=False,
+                apply_default_css=False,
+                elem_classes=["mineru-tier-control"],
+            )
+            # 隐藏的原生数值组件保留公开转换 API 的整数档位协议。
+            tier = gr.Slider(
+                minimum=0,
+                maximum=max(1, len(tier_choices) - 1),
+                value=tier_choices.index(preferred_tier),
+                step=1,
+                precision=0,
+                interactive=len(tier_choices) > 1,
+                visible=False,
+                label=i18n("mineru.tier"),
+                show_label=False,
+                elem_classes=["mineru-tier-slider"],
+            )
+            # 独立保存会话的未锁定档位，不随文件和页码选区一起重置。
+            tier_selection = gr.Textbox(value=json.dumps({"tier": preferred_tier, "locked": False}), visible=False)
+            force_ocr = gr.Checkbox(
+                value=False,
+                label=i18n("mineru.force_ocr"),
+                info=i18n("mineru.force_ocr_info"),
+                container=False,
+                interactive=False,
+                elem_classes=["mineru-force-ocr"],
+            )
+            status_panel = gr.HTML(_status_html(), elem_classes=["mineru-status-panel"])
+            with gr.Column(min_width=0, elem_classes=["mineru-pages-menu"]):
+                gr.HTML(
+                    '<button type="button" class="mineru-pages-toggle" aria-expanded="false">'
+                    + localized_text("page_range")
+                    + ' <span aria-hidden="true">&#8964;</span></button>',
+                    elem_classes=["mineru-pages-trigger"],
                     apply_default_css=False,
-                    elem_classes=["mineru-tier-control"],
-                )
-                # 隐藏的原生数值组件保留公开转换 API 的整数档位协议。
-                tier = gr.Slider(
-                    minimum=0,
-                    maximum=max(1, len(tier_choices) - 1),
-                    value=tier_choices.index(preferred_tier),
-                    step=1,
-                    precision=0,
-                    interactive=len(tier_choices) > 1,
-                    visible=False,
-                    label=i18n("mineru.tier"),
-                    show_label=False,
-                    elem_classes=["mineru-tier-slider"],
-                )
-                # 独立保存会话的未锁定档位，不随文件和页码选区一起重置。
-                tier_selection = gr.Textbox(value=json.dumps({"tier": preferred_tier, "locked": False}), visible=False)
-                force_ocr = gr.Checkbox(
-                    value=False,
-                    label=i18n("mineru.force_ocr"),
-                    info=i18n("mineru.force_ocr_info"),
-                    visible=False,
-                    interactive=True,
-                    elem_classes=["mineru-force-ocr"],
                 )
                 page_range = gr.Textbox(
                     value="",
@@ -546,17 +547,47 @@ def build_gradio_app(
                         elem_classes=["mineru-page-control"],
                     )
                 page_notice = gr.HTML(value="", visible=False, elem_classes=["mineru-page-notice"])
-                with gr.Row(elem_classes=["mineru-actions"]):
-                    convert_button = gr.Button(
-                        i18n("mineru.convert"),
-                        variant="primary",
-                        scale=1,
-                        min_width=0,
-                        interactive=False,
-                        elem_classes=["mineru-convert-button"],
-                    )
+            convert_button = gr.Button(
+                i18n("mineru.convert"),
+                variant="primary",
+                scale=1,
+                min_width=0,
+                interactive=False,
+                elem_classes=["mineru-convert-button"],
+            )
+
+        with gr.Row(elem_classes=["mineru-kit-workspace"]):
+            with gr.Column(scale=4, min_width=0, elem_classes=["mineru-kit-preview", "mineru-preview-pane"]):
+                with gr.Row(elem_classes=["mineru-source-bar"]):
+                    gr.HTML(localized_text("preview"), elem_classes=["mineru-source-title"])
                     clear_button = gr.ClearButton(value=i18n("mineru.clear"), scale=1, min_width=1, elem_id="mineru-kit-clear")
-                status_panel = gr.HTML(_status_html(), elem_classes=["mineru-status-panel"])
+                    history = gr.HTML(
+                        value="",
+                        html_template=_resource_text("gradio_history.html"),
+                        js_on_load=f"({_resource_text('gradio_history.js')})({{element, props}})",
+                        elem_classes=["mineru-history"],
+                        apply_default_css=False,
+                    )
+                input_file = gr.File(
+                    label=i18n("mineru.upload"),
+                    file_types=file_types,
+                    file_count="single",
+                    type="filepath",
+                    visible=False,
+                )
+                upload_control = gr.HTML(
+                    value="",
+                    html_template=_render_upload(file_types),
+                    js_on_load="("
+                    + _resource_text("gradio_upload.js")
+                    + ")({element, props, server, accepted: "
+                    + json.dumps(file_types)
+                    + ", imageExtensions: "
+                    + json.dumps(sorted(IMAGE_EXTENSIONS))
+                    + "})",
+                    server_functions=[upload_context],
+                    elem_classes=["mineru-upload-file"],
+                )
                 if examples:
                     gr.Examples(
                         examples=examples,
@@ -567,7 +598,6 @@ def build_gradio_app(
                         examples_per_page=_EXAMPLES_PER_PAGE,
                     )
 
-            with gr.Column(scale=4, min_width=340, elem_classes=["mineru-kit-preview", "mineru-preview-pane"]):
                 pdf_preview = gr.File(visible=False, interactive=False, label="PDF", type="filepath")
                 pdf_viewer_entry = gr.File(value=str(viewer_entry), visible=False, interactive=False)
                 epub_viewer_entry_component = gr.File(value=str(epub_viewer_entry), visible=False, interactive=False)
@@ -605,9 +635,18 @@ def build_gradio_app(
                     elem_classes=["mineru-kit-generic-preview"],
                 )
 
-            with gr.Column(scale=4, min_width=340, elem_classes=["mineru-kit-results", "mineru-markdown-pane"]):
+            with gr.Column(scale=4, min_width=0, elem_classes=["mineru-kit-results", "mineru-markdown-pane"]):
+                gr.HTML('<span class="mineru-result-settings"></span>', elem_classes=["mineru-result-info"])
                 with gr.Tabs(elem_classes=["mineru-markdown-tabs"]):
                     with gr.Tab(i18n("mineru.markdown")):
+                        gr.HTML(
+                            '<div class="mineru-result-hint"><svg width="44" height="44" viewBox="0 0 48 48" '
+                            'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">'
+                            '<path d="M10 5h19l9 9v29H10zM29 5v10h9M17 23h14M17 29h14M17 35h8"/></svg>'
+                            + localized_text("result_hint")
+                            + "</div>",
+                            elem_classes=["mineru-result-empty"],
+                        )
                         html_output = gr.HTML(
                             value="",
                             elem_classes=["mineru-markdown-output"],
@@ -906,9 +945,19 @@ def build_gradio_app(
         )
         active_run_id.change(fn=None, inputs=active_run_id, outputs=[], js=download_js("activate"), **private_event_kwargs)
 
+        history_outputs = [html_output, json_output, active_run_id, *download_buttons.values()]
+        history_formats = json.dumps(_DOWNLOAD_FORMATS)
+        history.change(
+            fn=None,
+            inputs=history,
+            outputs=[input_file, *history_outputs],
+            js=f"value => window.__mineruHistory.open(value, {history_formats})",
+            **private_event_kwargs,
+        )
+
         def update_ocr_control(file_path: str | None) -> Any:
-            """仅为原始 PDF 显示开关，并在更换或清除文件时重置为自动判断。"""
-            return gr.update(value=False, visible=_file_suffix(file_path) in PDF_EXTENSIONS)
+            """仅为原始 PDF 启用开关，并在更换或清除文件时重置为自动判断。"""
+            return gr.update(value=False, interactive=_file_suffix(file_path) in PDF_EXTENSIONS)
 
         input_file.change(
             fn=update_ocr_control,
@@ -972,7 +1021,7 @@ def build_gradio_app(
             "__MINERU_PAGE_RANGE_MODEL__", _resource_text("gradio_page_range_model.js")
         )
         range_args = ", ".join(
-            json.dumps(arg) for arg in (tier_choices, sorted(FLASH_ONLY_PARSE_EXTENSIONS), sorted(IMAGE_EXTENSIONS), max_pages)
+            json.dumps(arg) for arg in (scan_choices, sorted(FLASH_ONLY_PARSE_EXTENSIONS), sorted(IMAGE_EXTENSIONS), max_pages)
         )
         # 共用一个 always_last 事件流，避免文件、元数据、清除与拖动的并行回调互相覆盖。
         gr.on(
@@ -1058,7 +1107,7 @@ def build_gradio_app(
                     ConversionInput(file_path, tier_position, raw_page_range, force_ocr, session),
                     public_base_url=_gradio_public_base_url(request),
                 )
-                return conversion_updates(outcome, status_html=run.state.render(), download_formats=_DOWNLOAD_FORMATS)
+                return conversion_updates(outcome, status_html=run.state.render(), download_formats=_API_DOWNLOAD_FORMATS)
             finally:
                 conversions.cancel(session, run.run_id)
                 if not session_hash:
@@ -1088,7 +1137,7 @@ def build_gradio_app(
         convert_event = api_conversion_button.click(
             fn=convert_handler,
             inputs=[input_file, tier, page_range, force_ocr],
-            outputs=convert_outputs,
+            outputs=[*convert_outputs[:8], *(download_buttons[name] for name, _ in _API_DOWNLOAD_FORMATS), json_output],
             **event_kwargs,
         )
         conversion_script = _resource_text("gradio_conversion.js")
@@ -1129,6 +1178,7 @@ def build_gradio_app(
             await cancel_session_conversion(request)
             await conversion_service.sources.retire(getattr(request, "session_hash", "") or "")
             preview_identities.pop(getattr(request, "session_hash", "") or "", None)
+            recent_runs.pop(getattr(request, "session_hash", "") or "", None)
             conversions.revisions.pop(getattr(request, "session_hash", "") or "", None)
 
         async def convert_ui(
@@ -1155,11 +1205,23 @@ def build_gradio_app(
             public_base_url = _gradio_public_base_url(request)
             outcome = await conversion_service.execute(
                 run,
-                ConversionInput(file_path, tier_position, raw_page_range, force_ocr, session, identity.get("source_id", "")),
+                ConversionInput(
+                    file_path,
+                    tier_position,
+                    raw_page_range,
+                    force_ocr,
+                    session,
+                    identity.get("source_id", ""),
+                ),
                 public_base_url=public_base_url,
             )
             if conversions.current(session, run_id) is not run:
                 return ""
+            if run.artifacts and session:
+                recent = recent_runs.setdefault(session, {})
+                recent[Path(run.artifacts["root"]).name] = run.artifacts
+                if len(recent) > 10:
+                    recent.pop(next(iter(recent)))
             return build_conversion_receipt(
                 outcome,
                 status_html=run.state.render(),
@@ -1219,7 +1281,10 @@ def build_gradio_app(
             js=(
                 "(receipt, source, viewer) => { "
                 f"const values = ({conversion_js('result')})(receipt); "
+                "const run = values[6]; "
                 "const pdf = values[2]; "
+                "if (run && typeof run === 'string') "
+                "window.__mineruHistory?.save(source, run, values[1], values.at(-2), pdf?.value, JSON.parse(receipt)); "
                 f"const preview = pdf?.__type__ === 'update' && 'value' in pdf ? ({pdf_preview_js('result')})("
                 "pdf.value, source, viewer, values[6]) : {__type__: 'update'}; "
                 "return [...values, preview]; }"
@@ -1251,11 +1316,18 @@ def build_gradio_app(
             **private_event_kwargs,
         )
         # 成功事件接收已经序列化的原生 FileData，避免首次挂载时丢失 URL。
-        source_preview_event.success(
+        show_source = source_preview_event.success(
             fn=None,
             inputs=[pdf_preview, input_file, pdf_viewer_entry],
             outputs=pdf_viewer,
             js=pdf_preview_js("source"),
+            **private_event_kwargs,
+        )
+        show_source.success(
+            fn=None,
+            inputs=[input_file, source_preparation_ticket],
+            outputs=history_outputs,
+            js=f"(file, ticket) => window.__mineruHistory.restore(file, ticket, {history_formats})",
             **private_event_kwargs,
         )
         convert_event.success(
@@ -1303,7 +1375,12 @@ def build_gradio_app(
 
             def handler(state: dict[str, Any] | None, token: str, request: object | None = None) -> tuple[Any, str]:
                 """使用服务端当前任务核对下载标识，拒绝过期下载请求。"""
-                run = conversions.runs.get(getattr(request, "session_hash", "") or "")
+                session = getattr(request, "session_hash", "") or ""
+                run = conversions.runs.get(session)
+                with suppress(ValueError, TypeError, KeyError):
+                    saved = recent_runs.get(session, {}).get(json.loads(token)["run_id"])
+                    if saved:
+                        return renderer(saved, token, request)
                 if run is not None:
                     state = run.artifacts if not run.cancelled else None
                 return renderer(state, token, request)

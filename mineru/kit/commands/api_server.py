@@ -17,7 +17,7 @@ def api_server_cmd(
     host: str = typer.Option("127.0.0.1", "--host", help=t("Server host")),
     port: int = typer.Option(8000, "--port", help=t("Server port")),
     upload_dir: str = typer.Option("", "--upload-dir", help=t("Upload directory")),
-    tier: str = typer.Option("auto", "--tier", help=t("PDF/image tier ceiling: flash, basic, standard, advanced; or auto")),
+    tier: str = typer.Option("auto", "--tier", help=t("PDF/image tier ceiling: flash, basic, standard, advanced, hybrid; or auto")),
     retention_seconds: int | None = typer.Option(
         None,
         "--retention-seconds",
@@ -31,7 +31,9 @@ def api_server_cmd(
     ),
     url_timeout: int = typer.Option(60, "--url-timeout", help=t("Timeout for URL source downloads")),
     allow_http_source: bool = typer.Option(False, "--allow-http-source", help=t("Allow URL sources to use plain HTTP")),
-    disable_image_analysis: bool = typer.Option(False, "--disable-image-analysis", help=t("Disable image analysis")),
+    disable_image_analysis: bool = typer.Option(
+        True, "--disable-image-analysis/--enable-image-analysis", help=t("Preserve figures without generated interpretation")
+    ),
     preload_models: bool = typer.Option(
         False, "--preload-models", help=t("Initialize VLM client and local Hybrid models at startup")
     ),
@@ -88,7 +90,7 @@ def api_server_cmd(
                 *vlm_args,
                 *(["--allow-http-source"] if allow_http_source else []),
                 *(["--upload-dir", upload_dir] if upload_dir else []),
-                *(["--disable-image-analysis"] if disable_image_analysis else []),
+                "--disable-image-analysis" if disable_image_analysis else "--enable-image-analysis",
                 *(["--preload-models"] if preload_models else []),
                 *(["--api-key", api_key] if api_key else []),
             ],

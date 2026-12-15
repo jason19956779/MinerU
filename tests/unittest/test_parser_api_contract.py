@@ -422,31 +422,37 @@ def test_advanced_is_not_a_deployment_dependency_tier() -> None:
         parser_tier.required_modules_for_tier("advanced")  # type: ignore[arg-type]
 
 
+@pytest.fixture
+def prepared_sat(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: (Path("model.onnx"), Path("tokenizer.json")))
+
+
 def test_public_tier_literals_match_product_contract() -> None:
     from mineru.parser.tier import runtime_options_for_tier
 
-    assert TIERS == ("flash", "basic", "standard", "advanced")
-    assert TIER_ORDER == {"flash": 0, "basic": 1, "standard": 2, "advanced": 3}
+    assert TIERS == ("flash", "basic", "standard", "advanced", "hybrid")
+    assert TIER_ORDER == {"flash": 0, "basic": 1, "standard": 2, "advanced": 3, "hybrid": 4}
     assert validate_tier("advanced") == "advanced"
     with pytest.raises(ValueError, match="Unsupported tier 'ultra'"):
         runtime_options_for_tier("ultra")
 
 
 def test_server_and_deployment_tier_constants_match_product_contract() -> None:
-    assert SERVER_TIERS == ("flash", "basic", "standard", "advanced")
-    assert SERVER_STARTUP_TIERS == ("auto", "flash", "basic", "standard", "advanced")
+    assert SERVER_TIERS == ("flash", "basic", "standard", "advanced", "hybrid")
+    assert SERVER_STARTUP_TIERS == ("auto", "flash", "basic", "standard", "advanced", "hybrid")
     assert DEPLOYMENT_TIERS == ("basic", "standard")
     assert TIERS_BY_SERVER_TIER == {
         "flash": ("flash",),
         "basic": ("flash", "basic"),
-        "standard": ("flash", "basic", "standard"),
-        "advanced": ("flash", "basic", "standard", "advanced"),
+        "standard": ("flash", "basic", "standard", "hybrid"),
+        "hybrid": ("flash", "basic", "standard", "hybrid"),
+        "advanced": ("flash", "basic", "standard", "advanced", "hybrid"),
     }
 
 
 def test_implicit_tier_selection_excludes_advanced() -> None:
     assert DEFAULT_QUALITY_TIER_SELECTION_ORDER == ("standard", "basic")
-    assert QUALITY_TIERS == frozenset(("basic", "standard", "advanced"))
+    assert QUALITY_TIERS == frozenset(("basic", "standard", "advanced", "hybrid"))
     assert PARSING_RULE_TIER_SELECTION_ORDER == ("standard", "basic", "flash")
     assert select_default_quality_tier(("basic", "advanced", "standard")) == "standard"
     assert select_default_quality_tier(("advanced", "basic")) == "basic"
@@ -666,7 +672,7 @@ def test_create_app_does_not_read_runtime_settings_from_env(tmp_path: Path, monk
     monkeypatch.setenv("MINERU_EFFORT", "high")
     monkeypatch.setenv(_REMOVED_TABLE_ENABLE_ENV, "false")
     monkeypatch.setenv(_REMOVED_FORMULA_ENABLE_ENV, "false")
-    monkeypatch.setenv("MINERU_IMAGE_ANALYSIS", "false")
+    monkeypatch.setenv("MINERU_IMAGE_ANALYSIS", "true")
 
     app = create_app(upload_dir=str(tmp_path))
 
@@ -677,7 +683,7 @@ def test_create_app_does_not_read_runtime_settings_from_env(tmp_path: Path, monk
     assert not hasattr(app.state, "ocr_mode")
     assert not hasattr(app.state, "language")
     assert app.state.tier_runtime_options["standard"].effort == "high"
-    assert app.state.image_analysis is True
+    assert app.state.image_analysis is False
     assert not hasattr(app.state, _REMOVED_TABLE_ENABLE_PARAM)
     assert not hasattr(app.state, _REMOVED_FORMULA_ENABLE_PARAM)
 
@@ -783,6 +789,7 @@ def test_api_server_tier_selects_compatible_backend(tmp_path: Path, monkeypatch:
     assert [tier["id"] for tier in standard_app.state.tiers] == ["flash", "basic", "standard", "advanced"]
 
 
+@pytest.mark.usefixtures("prepared_sat")
 def test_api_server_defaults_to_hardware_recommendation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """默认使用推荐集合，模型配置与逐档执行参数保持一致。"""
     _stub_api_server_dependency_preflight(monkeypatch)
@@ -791,7 +798,7 @@ def test_api_server_defaults_to_hardware_recommendation(tmp_path: Path, monkeypa
     assert app.state.model_tier == "standard"
     assert app.state.default_tier == "standard"
     assert app.state.tier_runtime_options["standard"].effort == "high"
-    assert [tier["id"] for tier in app.state.tiers] == ["flash", "basic", "standard", "advanced"]
+    assert [tier["id"] for tier in app.state.tiers] == ["flash", "basic", "standard", "advanced", "hybrid"]
     assert app.state.tier_runtime_options["flash"].effort == "flash"
     assert app.state.tier_runtime_options["basic"].effort == "medium"
     assert app.state.tier_runtime_options["standard"].effort == "high"
@@ -1187,13 +1194,13 @@ def test_api_server_stores_parser_runtime_options(tmp_path: Path, monkeypatch: p
     app = create_app(
         upload_dir=str(tmp_path),
         tiers=("flash", "basic"),
-        image_analysis=False,
+        image_analysis=True,
     )
 
     assert not hasattr(app.state, "ocr_mode")
     assert not hasattr(app.state, "language")
     assert app.state.tier_runtime_options["basic"].effort == "medium"
-    assert app.state.image_analysis is False
+    assert app.state.image_analysis is True
     assert not hasattr(app.state, _REMOVED_TABLE_ENABLE_PARAM)
     assert not hasattr(app.state, _REMOVED_FORMULA_ENABLE_PARAM)
 
@@ -1228,6 +1235,7 @@ def test_api_server_cli_rejects_backend_and_effort_options() -> None:
     assert "--effort" in effort_result.output
 
 
+@pytest.mark.usefixtures("prepared_sat")
 def test_api_server_cli_defaults_to_hardware_recommendation(monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI 省略集合时使用推荐结果，默认请求仍选择 standard。"""
     seen: dict[str, object] = {}
@@ -1246,12 +1254,13 @@ def test_api_server_cli_defaults_to_hardware_recommendation(monkeypatch: pytest.
 
     assert result.exit_code == 0
     assert seen == {
-        "tiers": ["flash", "basic", "standard", "advanced"],
+        "tiers": ["flash", "basic", "standard", "advanced", "hybrid"],
         "default_tier": "standard",
-        "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "advanced": "xhigh"},
+        "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "advanced": "xhigh", "hybrid": "hybrid"},
     }
 
 
+@pytest.mark.usefixtures("prepared_sat")
 def test_api_server_cli_accepts_advanced_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     """Advanced 上限包含全部 PDF/图片档位。"""
     seen: dict[str, object] = {}
@@ -1270,12 +1279,13 @@ def test_api_server_cli_accepts_advanced_ceiling(monkeypatch: pytest.MonkeyPatch
 
     assert result.exit_code == 0
     assert seen == {
-        "tiers": ["flash", "basic", "standard", "advanced"],
+        "tiers": ["flash", "basic", "standard", "advanced", "hybrid"],
         "default_tier": "standard",
-        "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "advanced": "xhigh"},
+        "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "advanced": "xhigh", "hybrid": "hybrid"},
     }
 
 
+@pytest.mark.usefixtures("prepared_sat")
 def test_api_server_cli_accepts_list_without_advanced(monkeypatch: pytest.MonkeyPatch) -> None:
     """验证精确列表同时约束能力发布与执行 runtime。"""
     seen: dict[str, object] = {}
@@ -1294,9 +1304,9 @@ def test_api_server_cli_accepts_list_without_advanced(monkeypatch: pytest.Monkey
 
     assert result.exit_code == 0
     assert seen == {
-        "tiers": ["flash", "basic", "standard"],
+        "tiers": ["flash", "basic", "standard", "hybrid"],
         "default_tier": "standard",
-        "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high"},
+        "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "hybrid": "hybrid"},
     }
 
 

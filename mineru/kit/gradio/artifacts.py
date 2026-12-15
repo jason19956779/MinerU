@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
 import shutil
 import time
-import uuid
 import zipfile
 from copy import deepcopy
 from collections.abc import Iterator
@@ -19,7 +19,7 @@ from typing import Any, Callable, Literal, cast
 from urllib.parse import quote, urlsplit
 
 from bs4 import BeautifulSoup
-from docvortex.assets import AssetStore, parse_image_data_uri_strict, validate_image_sidecar_path
+from docvortex.assets import AssetStore, parse_image_data_uri_strict, validate_image_payload, validate_image_sidecar_path
 from docvortex.export import materialize_middle, validate_materialized_assets
 from loguru import logger
 
@@ -37,9 +37,11 @@ from ...render import (
     render,
 )
 from ...types import ImagePayloadBlock, MiddleJson
+from ...utils.atomic_file import atomic_output_path
+from .archive import article_title, create_scan_folder, record_download
 from .sources import PreparedSource
 
-DownloadFormat = Literal["markdown", "json", "html", "docx", "latex", "epub", "pdf"]
+DownloadFormat = Literal["markdown", "markdown_base64", "json", "html", "docx", "latex", "epub", "pdf"]
 
 
 @contextmanager
@@ -131,7 +133,9 @@ class RunArtifacts:
         for path in core_paths:
             _ensure_path_inside(root, path)
         prepared = state.get("prepared_source")
-        prepared_source = PreparedSource.from_state(prepared, source_root=root.parent / "sources") if prepared else None
+        prepared_source = (
+            PreparedSource.from_state(prepared, source_root=root.parent / "sources", run_root=root) if prepared else None
+        )
         initial_page_idx = state.get("initial_page_idx")
         if initial_page_idx is not None and (type(initial_page_idx) is not int or initial_page_idx < 0):
             raise ValueError("Invalid initial preview page")
@@ -149,16 +153,12 @@ class RunArtifacts:
         )
 
 
-def create_run_artifacts(source_path: Path, output_root: Path) -> RunArtifacts:
+def create_run_artifacts(source_path: Path, output_root: Path, *, title: str | None = None) -> RunArtifacts:
     """创建一次解析专属目录，并返回全部基础产物路径。"""
     output_root = output_root.expanduser().resolve()
     output_root.mkdir(parents=True, exist_ok=True)
     stem = _safe_stem(source_path.stem)
-    run_id = f"{stem}_{uuid.uuid4().hex[:12]}"
-    root = output_root / "gradio" / run_id
-    root.mkdir(parents=True, exist_ok=False)
-    downloads_dir = root / "downloads"
-    downloads_dir.mkdir()
+    root = create_scan_folder(output_root, title or source_path.stem)
     source_suffix = source_path.suffix.lower() or ".bin"
     return RunArtifacts(
         root=root,
@@ -166,7 +166,7 @@ def create_run_artifacts(source_path: Path, output_root: Path) -> RunArtifacts:
         middle_json_path=root / "middle_json.json",
         markdown_path=root / "markdown.md",
         structured_content_path=root / "structured_content.json",
-        downloads_dir=downloads_dir,
+        downloads_dir=root,
         file_suffix=source_suffix.removeprefix("."),
     )
 
@@ -179,7 +179,7 @@ def persist_parse_result(
     page_range: str,
 ) -> RunArtifacts:
     """保存图片已物化的语义副本，并生成 Markdown、Structured Content 和预览文件。"""
-    artifacts = create_run_artifacts(source_path, output_root)
+    artifacts = create_run_artifacts(source_path, output_root, title=article_title(result, source_path))
     artifacts.initial_page_idx = result.pages[0].page_idx if result.pages else None
     with _output_stage("materialize", artifacts):
         materialized = _materialize_middle_json(result.middle_json, artifacts.root, asset_root=source_path.parent)
@@ -193,7 +193,7 @@ def persist_parse_result(
                 options=MarkdownRenderOptions(),
             ),
         )
-        artifacts.markdown_path.write_text(markdown, encoding="utf-8")
+        artifacts.markdown_path.write_text(markdown, encoding="utf-8", newline="\n")
     with _output_stage("structured_json", artifacts):
         structured = cast(
             dict[str, Any],
@@ -206,6 +206,7 @@ def persist_parse_result(
         artifacts.structured_content_path.write_text(
             json.dumps(structured, ensure_ascii=False, indent=2),
             encoding="utf-8",
+            newline="\n",
         )
 
     return artifacts
@@ -365,6 +366,27 @@ def _render_html(artifacts: RunArtifacts, *, public_base_url: str, include_sourc
     return document
 
 
+def _embedded_markdown(artifacts: RunArtifacts) -> Path:
+    """Inline only local image destinations emitted by the Markdown renderer."""
+    resolve = _asset_resolver(artifacts.root)
+    pattern = re.compile(r"""(!\[(?:\\.|[^\]\\\n])*\]\(|<img\b[^>]*?\bsrc\s*=\s*["'])(images/[^)"'\s>]+)""", re.I)
+
+    def replace(match: re.Match[str]) -> str:
+        path = match[2]
+        data = resolve(path)
+        ext = Path(path).suffix[1:].lower()
+        validate_image_payload(data, ext)
+        subtype = {"jpg": "jpeg", "svg": "svg+xml"}.get(ext, ext)
+        return f"{match[1]}data:image/{subtype};base64,{base64.b64encode(data).decode('ascii')}"
+
+    target = artifacts.root / f"{artifacts.stem}_embedded.md"
+    _ensure_path_inside(artifacts.root, target)
+    markdown = pattern.sub(replace, artifacts.markdown_path.read_text(encoding="utf-8"))
+    with atomic_output_path(target) as temporary:
+        temporary.write_text(markdown, encoding="utf-8", newline="\n")
+    return target
+
+
 def _build_text_download(artifacts: RunArtifacts, format_name: Literal["markdown", "json"]) -> Path:
     """仅打包所选正文文件和物化图片，所有 ZIP 成员使用相对路径。"""
     source = artifacts.markdown_path if format_name == "markdown" else artifacts.structured_content_path
@@ -402,23 +424,33 @@ def render_download(
             artifacts.downloads_dir,
         ):
             _ensure_path_inside(artifacts.root, path)
-    if format_name not in {"markdown", "json", "html", "docx", "latex", "epub", "pdf"}:
+    if format_name not in {"markdown", "markdown_base64", "json", "html", "docx", "latex", "epub", "pdf"}:
         raise ValueError(f"Unsupported download format: {format_name}")
     download_format = cast(DownloadFormat, format_name)
+    path = _render_download(artifacts, download_format, public_base_url)
+    _ensure_path_inside(artifacts.root, path)
+    record_download(artifacts.root, path)
+    return str(path)
+
+
+def _render_download(artifacts: RunArtifacts, download_format: DownloadFormat, public_base_url: str) -> Path:
     # HTML 总是使用本次请求的站点地址，不能复用其他域名下生成的文件。
     if download_format == "html":
         target = artifacts.downloads_dir / f"{artifacts.stem}.html"
         _ensure_path_inside(artifacts.root, target)
-        target.write_text(_render_html(artifacts, public_base_url=public_base_url), encoding="utf-8")
-        return str(target)
+        with atomic_output_path(target) as pending:
+            pending.write_text(_render_html(artifacts, public_base_url=public_base_url), encoding="utf-8")
+        return target
     cached = artifacts.generated_downloads.get(download_format)
     if cached is not None and cached.is_file():
-        return str(cached)
+        return cached
     inferred_cache = _inferred_download_path(artifacts, download_format)
     if inferred_cache is not None and inferred_cache.is_file():
-        return str(inferred_cache)
+        return inferred_cache
+    if download_format == "markdown_base64":
+        return _embedded_markdown(artifacts)
     if download_format in {"markdown", "json"}:
-        return str(_build_text_download(artifacts, cast(Literal["markdown", "json"], download_format)))
+        return _build_text_download(artifacts, download_format)
 
     result = ParseResult.from_json(artifacts.middle_json_path.read_text(encoding="utf-8"))
     middle_json = result.middle_json
@@ -463,21 +495,20 @@ def render_download(
         target.write_bytes(value)
     else:
         target = artifacts.downloads_dir / f"{artifacts.stem}_latex.zip"
-        latex_root = artifacts.downloads_dir / "latex"
         _ensure_path_inside(artifacts.root, target)
-        _ensure_path_inside(artifacts.root, latex_root)
-        latex_root.mkdir(parents=True, exist_ok=True)
-        _copy_materialized_images(artifacts.root, latex_root)
         latex_text = cast(
             str,
             render(middle_json, RenderFormat.LATEX, options=LatexRenderOptions(document_title=artifacts.stem)),
         )
-        tex_path = latex_root / f"{artifacts.stem}.tex"
-        tex_path.write_text(latex_text, encoding="utf-8")
-        _zip_directory(latex_root, target)
+        with TemporaryDirectory() as directory:
+            latex_root = Path(directory)
+            _copy_materialized_images(artifacts.root, latex_root)
+            tex_path = latex_root / f"{artifacts.stem}.tex"
+            tex_path.write_text(latex_text, encoding="utf-8")
+            _zip_directory(latex_root, target)
     _ensure_path_inside(artifacts.root, target)
     artifacts.generated_downloads[download_format] = target
-    return str(target)
+    return target
 
 
 def _materialize_middle_json(middle_json: MiddleJson, output_dir: Path, *, asset_root: Path | None = None) -> MiddleJson:
@@ -570,19 +601,18 @@ def _zip_directory(directory: Path, target: Path) -> None:
 
 def _write_archive(files: list[tuple[Path, str]], target: Path) -> None:
     """完整写出后再发布 ZIP，失败时不留下会被下次请求误用的半成品缓存。"""
-    with TemporaryDirectory(prefix=".bundle-", dir=target.parent) as directory:
-        pending = Path(directory) / target.name
+    with atomic_output_path(target) as pending:
         with zipfile.ZipFile(pending, "w", zipfile.ZIP_DEFLATED) as archive:
             for path, relative in files:
                 validate_image_sidecar_path(relative)
                 archive.write(path, arcname=relative)
-        pending.replace(target)
 
 
 def _inferred_download_path(artifacts: RunArtifacts, format_name: DownloadFormat) -> Path | None:
     """根据稳定命名规则定位已生成的下载文件，避免 State 未更新时重复渲染。"""
     names = {
         "markdown": f"{artifacts.stem}_markdown.zip",
+        "markdown_base64": f"{artifacts.stem}_embedded.md",
         "json": f"{artifacts.stem}_json.zip",
         "html": f"{artifacts.stem}.html",
         "docx": f"{artifacts.stem}.docx",

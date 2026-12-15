@@ -17,7 +17,7 @@ from ..utils.logger import configure_global_log_level
 from ..version import __version__ as mineru_version
 from .analysis.contracts import AnalysisResult, AnalyzeEffort, OfficeSuffix, ParseMode
 
-_SUPPORTED_ANALYZE_EFFORTS = {"flash", "medium", "high", "xhigh"}
+_SUPPORTED_ANALYZE_EFFORTS = {"flash", "medium", "high", "xhigh", "hybrid"}
 
 
 def _log_infer_performance(file_suffix: str, page_count: int, elapsed: float) -> None:
@@ -33,12 +33,13 @@ def doc_analyze(
     file_bytes: bytes,
     effort: AnalyzeEffort = "high",
     parse_mode: ParseMode = "auto",
-    image_analysis: bool = True,
+    image_analysis: bool = False,
     page_index_map: list[int] | None = None,
     file_suffix: FileSuffix = "pdf",
     source_context: HtmlSourceContext | None = None,
     vlm_config: VlmConfig | None = None,
     source_properties: DocumentProperties | None = None,
+    pipeline_metadata: dict[str, object] | None = None,
 ) -> tuple[MiddleJson, ModelJson]:
     """生产严格 ModelJson，并在统一边界构造严格 MiddleJson。"""
     configure_global_log_level()
@@ -85,9 +86,13 @@ def doc_analyze(
     model_json = _build_model_json(result, file_suffix, page_index_map, source_properties)
     from .postprocess.document import model_json_to_middle_json
 
+    mapped_containers = _remap_page_containers(result.page_containers, page_index_map)
     middle_json = model_json_to_middle_json(
         model_json,
         llm_aided_config=get_config().llm_aided,
+        effort=effort,
+        page_containers=mapped_containers,
+        pipeline_metadata=pipeline_metadata,
     )
     return middle_json, model_json
 
@@ -96,12 +101,13 @@ async def aio_doc_analyze(
     file_bytes: bytes,
     effort: AnalyzeEffort = "high",
     parse_mode: ParseMode = "auto",
-    image_analysis: bool = True,
+    image_analysis: bool = False,
     page_index_map: list[int] | None = None,
     file_suffix: FileSuffix = "pdf",
     source_context: HtmlSourceContext | None = None,
     vlm_config: VlmConfig | None = None,
     source_properties: DocumentProperties | None = None,
+    pipeline_metadata: dict[str, object] | None = None,
 ) -> tuple[MiddleJson, ModelJson]:
     """vLLM/HTTP 的 PDF 分析使用原生异步编排，其余路径保持受控线程回退。"""
     configure_global_log_level()
@@ -123,6 +129,7 @@ async def aio_doc_analyze(
             source_context=source_context,
             vlm_config=vlm_config,
             source_properties=source_properties,
+            pipeline_metadata=pipeline_metadata,
         )
     if source_properties is None:
         source_properties = await run_sync(read_source_properties, file_bytes, file_suffix, source_context)
@@ -149,6 +156,22 @@ def _validate_analyze(effort: AnalyzeEffort, file_suffix: FileSuffix, page_index
         raise ValueError(f"page_index_map is only supported for PDF files, got {file_suffix!r}")
     if effort not in _SUPPORTED_ANALYZE_EFFORTS:
         raise ValueError(f"Unsupported analyze effort: {effort}")
+    if effort == "hybrid" and file_suffix != "pdf":
+        raise ValueError("Hybrid effort is only supported for PDF files")
+
+
+def _remap_page_containers(
+    page_containers: dict[int, list[list[float]]] | None,
+    page_index_map: list[int] | None,
+) -> dict[int, list[list[float]]] | None:
+    """Remap dense sequential PDF page indices to explicit page_index_map coordinates."""
+    if not page_containers or not page_index_map:
+        return page_containers
+    return {
+        int(page_index_map[idx]): rects
+        for idx, rects in page_containers.items()
+        if 0 <= idx < len(page_index_map)
+    }
 
 
 def _build_model_json(

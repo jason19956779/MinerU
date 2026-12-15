@@ -8,7 +8,7 @@
 
 ## 1. 定位
 
-`mineru-kit api-server` 是正式的 self-hosted parse-server 启动入口。`--tier` 是 PDF/图片的最高开放档位，接受 `flash/basic/standard/advanced/auto`；省略时根据硬件推荐上限。所有服务都支持现有原生文档格式，固定使用 flash。
+`mineru-kit api-server` 是正式的 self-hosted parse-server 启动入口。`--tier` 是 PDF/图片的最高开放档位，接受 `flash/basic/standard/advanced/hybrid/auto`；省略时根据硬件推荐上限。所有服务都支持现有原生文档格式，固定使用 flash。
 
 `mineru doclib` 可以通过 HTTP 调用它执行解析任务。
 
@@ -48,9 +48,12 @@ api-server 必须提供能力发现接口，让 doclib 或客户端知道当前�
 | `--tier flash` | `flash` | `flash` |
 | `--tier basic` | `flash`、`basic` | `basic` |
 | `--tier standard` | `flash`、`basic`、`standard` | `standard` |
-| `--tier advanced` | 全部四档 | `standard` |
+| `--tier advanced` | Flash, Basic, Standard, Advanced | `standard` |
+| `--tier hybrid` | Flash, Basic, Standard, Hybrid | `standard` |
 
-Tasks 的请求 `tier` 仍可选，只对 PDF/图片生效。省略或 JSON `null` 时按 `standard -> basic -> flash -> advanced` 选择，仅开放 advanced 时也可使用默认值。所有服务均支持 OFD/EPUB/Office/HTML/MHTML/CSV/TSV 等现有原生格式，固定使用 flash，不检查公开列表中是否有 flash。非法枚举或空字符串仍报错。完整规则见 [Tasks](https://opendatalab.github.io/MinerU/zh/usage/tasks/#tier-selection)。
+Hybrid supports PDFs only. Standard and Advanced ceilings also expose Hybrid when both pinned SaT files are available. An explicit Hybrid ceiling requires them. Run `mineru-kit models download --tier hybrid --source huggingface` and `mineru-kit models verify --tier hybrid` before starting the service.
+
+Tasks 的请求 `tier` 仍可选，只对 PDF/图片生效。省略或 JSON `null` 时按 `standard -> basic -> flash -> advanced -> hybrid` 选择，仅开放 advanced 时也可使用默认值。所有服务均支持 OFD/EPUB/Office/HTML/MHTML/CSV/TSV 等现有原生格式，固定使用 flash，不检查公开列表中是否有 flash。非法枚举或空字符串仍报错。完整规则见 [Tasks](https://opendatalab.github.io/MinerU/zh/usage/tasks/#tier-selection)。
 
 ### 自动推荐
 
@@ -58,22 +61,22 @@ Tasks 的请求 `tier` 仍可选，只对 PDF/图片生效。省略或 JSON `nul
 
 | 设备结论 | 进程可用逻辑核数 | 启动上限 | PDF/图片公开集合 | 请求默认档位 |
 |----------|------------------|----------|------------------|--------------|
-| GPU | 不限 | advanced | 全部四档 | standard |
-| CPU | 至少 12 | standard | `flash,basic,standard` | standard |
+| GPU | 不限 | advanced | 最多五档 | standard |
+| CPU | 至少 12 | standard | `flash,basic,standard` + Hybrid (if ready) | standard |
 | CPU | 4–11 | basic | `flash,basic` | basic |
 | CPU | 不足 4 | flash | `flash` | flash |
 
 CPU 数沿用进程可用逻辑核数，考虑亲和性和 Linux cgroup 配额。计数失败回退 1 核并给出警告，不影响已确认的 GPU 结果。CPU 不自动开放 Advanced。显式上限可以覆盖推荐，随后仍执行正常依赖预检。
 
-自动推荐先解析有效小模型后端。Torch（包括 auto 最终选择 Torch）使用经过可用性验证的 CUDA/ROCm、MPS、XPU 等加速设备，开放全部四档；显式 CPU、设备不可用或探测失败时按 CPU 核数推荐。该分支不调用 ONNX 选型、不下载校准模型或改写其配置/记录。
+自动推荐先解析有效小模型后端。Torch（包括 auto 最终选择 Torch）使用经过可用性验证的 CUDA/ROCm、MPS、XPU 等加速设备，开放最多五档；显式 CPU、设备不可用或探测失败时按 CPU 核数推荐。该分支不调用 ONNX 选型、不下载校准模型或改写其配置/记录。
 
-ONNX 分支直接调用现有设备选择入口，不再进行独立的显卡库存初选或显存检查；ONNX auto 的独显容量检查在设备选型内部完成。无论 CPU 核数多少，均在发布服务能力前完成适用选型：GPU 开放全部四档，CPU 按表中核数规则推荐。不受支持平台的 CPU 回退由 ONNX 入口处理，不额外探测 Apple Metal。显式 `--tier` 和 Python 精确集合跳过自动推荐。
+ONNX 分支直接调用现有设备选择入口，不再进行独立的显卡库存初选或显存检查；ONNX auto 的独显容量检查在设备选型内部完成。无论 CPU 核数多少，均在发布服务能力前完成适用选型：GPU 开放最多五档，CPU 按表中核数规则推荐。不受支持平台的 CPU 回退由 ONNX 入口处理，不额外探测 Apple Metal。显式 `--tier` 和 Python 精确集合跳过自动推荐。
 
 推荐、llama.cpp 自动模式和默认模型加载统一复用 `resolve_runtime_device()` 的不可变进程快照，不读取 llama 专用参数，也不增加显卡匹配或独立测速。推荐自身不增加显存检查；ONNX auto 的独显容量不足或未知会先选择 CPU，再按 CPU 规则推荐；`hardware detect --json` 为兼容保留 `gpu_memory: null`。
 
 启动选型继续遵守 `model.onnx_device`：`auto` 才按设备策略决定是否测速，显式或已保存的 `cpu/gpu` 不强制重新校准。Windows 确认的独显，以及 Linux 通过兼容检查、由 Vulkan 确认并限制到相同型号的独显，在 auto 下总显存四舍五入后至少 6 GB 才跳过 OCR 校准；不足或未知直接使用 CPU，不再尝试集显或校准。首次真实 GPU 会话成功后才保存 GPU 偏好，容量回退不写回配置。集显或类型无法确认的候选继续按 0.8 阈值测速。需要测速时会按正常模型生命周期准备或下载 OCR rec 权重，并复用已有进程缓存、文件锁、采样阈值及失败回退。下载和模型准备不计入 15 秒校准子进程超时。校准失败或结果不稳定不会阻止后续推荐，但不作为 GPU 胜出证据。
 
-实际 OCR 校准把证据保存在 `<配置文件路径>.onnx-calibration.json`。自动推荐直接采用本次设备结论，历史记录只供诊断，不额外要求有效性能证据。显式或已保存的 `gpu` 只要实际选型为 GPU 就开放全部四档；本次 CPU 或失败结果不会被静态库存覆盖。之后 `/v1/tiers` 和默认设备决策在进程生命周期内固定；配置写回不会改变当前模型缓存。
+实际 OCR 校准把证据保存在 `<配置文件路径>.onnx-calibration.json`。自动推荐直接采用本次设备结论，历史记录只供诊断，不额外要求有效性能证据。显式或已保存的 `gpu` 只要实际选型为 GPU 就开放最多五档；本次 CPU 或失败结果不会被静态库存覆盖。之后 `/v1/tiers` 和默认设备决策在进程生命周期内固定；配置写回不会改变当前模型缓存。
 
 远程 VLM 配置不自动扩大推荐上限，也不增加 VLM 性能测试。上述 OCR 选型不要求 `--preload-models`；该参数仍另外控制完整模型或 VLM 客户端的提前初始化。
 
@@ -211,7 +214,7 @@ Python 可使用 `create_app(vlm_config=VlmConfig(...))` 完整覆盖全局配�
 
 ### 稳定解析参数
 
-- disable-image-analysis
+- `--disable-image-analysis`（默认）保留图片和图注。使用 `--enable-image-analysis` 可为 Advanced 开启生成式图片描述和图表数据。
 - concurrency
 - upload-dir
 - retention-seconds（默认 86400 秒，0 关闭自动回收）

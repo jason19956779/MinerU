@@ -34,6 +34,8 @@ def build_task_output(
                 ),
             }
         )
+        if result.pipeline_metadata:
+            entries["pipeline.json"] = json.dumps(result.pipeline_metadata, allow_nan=False).encode("utf-8")
         if (result.derived_pdf_bytes is None) != (result.pagination_plan_json is None):
             raise ValueError("Default output requires both pagination attachments")
         if result.derived_pdf_bytes is not None and result.pagination_plan_json is not None:

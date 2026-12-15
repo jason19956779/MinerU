@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from ..types import DEPLOYMENT_TIERS, DeploymentTier
 from .download import MODEL_COMPLETE_MARKER, DownloadMode, ModelPath, ModelRepo, model_path_exists
@@ -76,7 +77,40 @@ MINERU_2_5_PRO_2605_1_2B_GGUF = ModelRepo(
     },
 )
 
+SAT_MODEL = ModelRepo(
+    name="sat-3l-sm",
+    repos={"huggingface": "segment-any-text/sat-3l-sm"},
+    revision="137da054051ad9f1eac42025f758db4ac9f22535",
+    download_mode="required_paths",
+    paths={"weights": "model_optimized.onnx"},
+    sha256={"model_optimized.onnx": "8573277b4dbea9c5fb1b4cfd8c21e5aa628069ac8258d1342ba664e1b64ada6d"},
+)
+SAT_TOKENIZER = ModelRepo(
+    name="sat-xlm-roberta-base",
+    repos={"huggingface": "xlm-roberta-base"},
+    revision="e73636d4f797dec63c3081bb6ed5c7b0bb3f2089",
+    download_mode="required_paths",
+    paths={"tokenizer": "tokenizer.json"},
+    sha256={"tokenizer.json": "a898ea75433890f6610f4e470b8ebeb0c21dce5c8dd61f892eb09eb5919d2e2c"},
+)
+SAT_REPOS = (SAT_MODEL, SAT_TOKENIZER)
+
+
+def require_sat_files() -> tuple[Path, Path]:
+    """Check the exact local artifacts without contacting a model hub."""
+    from .download import verify_model_repo
+
+    missing = [repo.name for repo in SAT_REPOS if not verify_model_repo(repo).ready]
+    if missing:
+        raise FileNotFoundError(
+            f"Hybrid requires verified local files for {', '.join(missing)}. "
+            "Run mineru-kit models download --tier hybrid --source huggingface before parsing."
+        )
+    return SAT_MODEL.weights.local_path(), SAT_TOKENIZER.tokenizer.local_path()
+
+
 MODEL_REPOS: tuple[ModelRepo, ...] = (
+    *SAT_REPOS,
     MINERU_4_MODELS_TORCH,
     MINERU_4_MODELS_ONNX,
     MINERU_2_5_PRO_2605_1_2B,
@@ -121,12 +155,14 @@ def get_model_repo(name: str) -> ModelRepo:
         raise ValueError(f"Unsupported model repo '{name}'. Available repos: {available}.") from exc
 
 
-def validate_model_tier(tier: str) -> DeploymentTier:
+def validate_model_tier(tier: str) -> DeploymentTier | Literal["hybrid"]:
     """校验部署档位并返回规范名称。"""
     normalized = tier.strip().lower()
+    if normalized == "hybrid":
+        return "hybrid"
     if normalized in DEPLOYMENT_TIERS:
         return normalized  # type: ignore[return-value]
-    supported = ", ".join(DEPLOYMENT_TIERS)
+    supported = ", ".join((*DEPLOYMENT_TIERS, "hybrid"))
     raise ValueError(f"Unsupported model tier '{tier}'. Supported model tiers: {supported}.")
 
 
@@ -148,9 +184,9 @@ def model_repos_for_tier(
         vlm_engine = resolve_vlm_engine(vlm_engine)
     repos = (small_model_repo(small_backend),)
     settings = vlm_config if vlm_config is not None else get_config().model.vlm
-    if resolved_tier == "standard" and (vlm_engine is not None or not settings.server_url):
+    if resolved_tier in {"standard", "hybrid"} and (vlm_engine is not None or not settings.server_url):
         repos += (vlm_model_repo(vlm_engine if vlm_engine is not None else settings.engine),)
-    return repos
+    return repos + SAT_REPOS if resolved_tier == "hybrid" else repos
 
 
 def model_repo_names() -> tuple[str, ...]:
@@ -163,6 +199,8 @@ __all__ = [
     "MINERU_2_5_PRO_2605_1_2B_GGUF",
     "MODEL_COMPLETE_MARKER",
     "MODEL_REPOS",
+    "SAT_REPOS",
+    "require_sat_files",
     "MODEL_REPOS_BY_NAME",
     "DownloadMode",
     "ModelPath",

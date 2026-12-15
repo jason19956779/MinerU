@@ -14,6 +14,7 @@ _EFFORT_BY_TIER: Final[dict[str, str]] = {
     "basic": "medium",
     "standard": "high",
     "advanced": "xhigh",
+    "hybrid": "hybrid",
 }
 
 
@@ -23,7 +24,7 @@ def effort_for_tier(tier: str | None) -> str:
     if normalized in _EFFORT_BY_TIER:
         return _EFFORT_BY_TIER[normalized]
     supported_tiers = ", ".join(_EFFORT_BY_TIER)
-    raise ValueError(f"Unsupported tier '{tier}'. Supported hybrid tiers: {supported_tiers}")
+    raise ValueError(f"Unsupported tier '{tier}'. Supported tiers: {supported_tiers}")
 
 
 class TierDependencyError(RuntimeError):

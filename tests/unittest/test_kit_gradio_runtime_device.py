@@ -92,4 +92,4 @@ def test_runtime_loader_is_exposed_as_component_service(tmp_path: Path, device: 
     assert response.status_code == 200, response.text
     assert response.json() == device
     loader.assert_awaited_once_with()
-    assert tier.props == {"selected_tier": "standard", "locked": False}
+    assert tier.props == {"selected_tier": "standard", "locked": False, "image_input": False}

@@ -13,9 +13,9 @@
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `path` | 必填 | 本地 `str` 或 `Path` |
-| `tier` | `standard` | `flash/basic/standard/advanced`；不接受 `None` 或 `auto` |
+| `tier` | `standard` | `flash/basic/standard/advanced/hybrid`；不接受 `None` 或 `auto` |
 | `ocr_mode` | `auto` | `auto/txt/ocr` |
-| `image_analysis` | `True` | 图片分析开关 |
+| `image_analysis` | `False` | 默认保留原图和图注。Advanced 可显式传入 `True` 生成图片描述和图表数据。 |
 | `page_range` | 空字符串 | PDF 页范围；空字符串表示全部 |
 | `source_context` | `None` | 内部调用方保留 HTML 来源上下文 |
 | `vlm_config` | `None` | 使用全局 VLM 配置；显式对象完整覆盖并复制 |
@@ -48,3 +48,9 @@ Basic/Standard/Advanced 的 effort 分别为 medium/high/xhigh。
 
 SDK 不使用 Doclib 数据库或缓存。导入公开包不启动服务或加载推理模型；实际执行按需加载。
 远程 VLM 配置会把模型输入发往指定推理服务，它与使用 [MinerUApiParser](api-parser.md) 上传整份源文件的 Tasks 接口不同。
+
+## Hybrid PDF scans
+
+Choose `hybrid` for academic PDF layout reconstruction and SaT paragraph linking. Standard remains the default on a Standard-capable server. Hybrid requires the Standard models and two verified local files. Run `mineru-kit models download --tier hybrid --source huggingface` during setup and check with `mineru-kit models verify --tier hybrid`. The paragraph resolver runs locally and never downloads files during a scan. Use Standard for standalone images.
+
+Hybrid returns a compact `pipeline.json` in the default task ZIP. Gradio archives the same information in `metadata.json` under `pipeline`. It includes the selected settings, model revisions and SHA-256 values, link counts and parser duration. Middle JSON retains its existing schema.

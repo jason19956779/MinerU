@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
@@ -27,7 +27,7 @@ from .tier import effort_for_tier
 
 logger = logging.getLogger(__name__)
 
-_Effort = Literal["flash", "medium", "high", "xhigh"]
+_Effort = Literal["flash", "medium", "high", "xhigh", "hybrid"]
 _ParseMode = Literal["auto", "txt", "ocr"]
 
 
@@ -46,6 +46,7 @@ class _PreparedInput:
     pagination_plan_json: str | None = None
     pagination_plan_sha256: str | None = None
     single_image_plan_json: str | None = None
+    pipeline_metadata: dict[str, object] = field(default_factory=dict)
 
     def result(self, middle_json: MiddleJson) -> ParseResult:
         """单页图片记录实际编码计划，供本地或远程结果按原像素重放。"""
@@ -53,6 +54,7 @@ class _PreparedInput:
             middle_json.extensions[SINGLE_PAGE_IMAGE_PLAN] = json.loads(self.single_image_plan_json)
         return ParseResult(
             middle_json=middle_json,
+            pipeline_metadata=self.pipeline_metadata,
             derived_pdf_bytes=self.derived_pdf_bytes,
             pagination_plan_json=self.pagination_plan_json,
             pagination_plan_sha256=self.pagination_plan_sha256,
@@ -71,7 +73,7 @@ class MinerUParser(DocumentParser):
         *,
         tier: Tier = "standard",
         parse_mode: _ParseMode = "auto",
-        image_analysis: bool = True,
+        image_analysis: bool = False,
         vlm_config: VlmConfig | None = None,
     ) -> None:
         """保存当前解析器的 VLM 配置副本，避免其他应用或调用修改连接设置。"""
@@ -89,6 +91,7 @@ class MinerUParser(DocumentParser):
         source_context: HtmlSourceContext | None = None,
     ) -> ParseResult:
         """解析本地路径，并允许内部调用方覆盖 HTML 原始来源上下文。"""
+        started = time.perf_counter()
         configure_global_log_level()
         path = Path(path)
         if not path.exists():
@@ -104,7 +107,7 @@ class MinerUParser(DocumentParser):
                 prepared.retained_page_indices,
                 prepared.broken_page_indices,
             )
-        return prepared.result(middle_json)
+        return self._finish_result(prepared, middle_json, started)
 
     async def parse_async(
         self,
@@ -114,6 +117,7 @@ class MinerUParser(DocumentParser):
         source_context: HtmlSourceContext | None = None,
     ) -> ParseResult:
         """异步解析本地路径，并保留 HTML 下载来源或本地资源根。"""
+        started = time.perf_counter()
         configure_global_log_level()
         path = Path(path)
         if not path.exists():
@@ -129,6 +133,16 @@ class MinerUParser(DocumentParser):
                 prepared.retained_page_indices,
                 prepared.broken_page_indices,
             )
+        return self._finish_result(prepared, middle_json, started)
+
+    def _finish_result(self, prepared: _PreparedInput, middle_json: MiddleJson, started: float) -> ParseResult:
+        if self.tier == "hybrid":
+            from docvortex import __version__ as docvortex_version
+
+            prepared.pipeline_metadata.update(
+                schema_version=1, docvortex_version=docvortex_version, image_analysis=self.image_analysis,
+                ocr_mode=self.parse_mode, tier=self.tier, duration_ms=round((time.perf_counter() - started) * 1000),
+            )
         return prepared.result(middle_json)
 
     def _run_analysis(self, prepared: _PreparedInput) -> tuple[MiddleJson, ModelJson]:
@@ -143,6 +157,7 @@ class MinerUParser(DocumentParser):
             source_context=prepared.source_context,
             vlm_config=self.vlm_config,
             source_properties=prepared.source_properties,
+            pipeline_metadata=prepared.pipeline_metadata,
         )
 
     async def _arun_analysis(self, prepared: _PreparedInput) -> tuple[MiddleJson, ModelJson]:
@@ -157,6 +172,7 @@ class MinerUParser(DocumentParser):
             source_context=prepared.source_context,
             vlm_config=self.vlm_config,
             source_properties=prepared.source_properties,
+            pipeline_metadata=prepared.pipeline_metadata,
         )
 
     def _prepare_input(
@@ -180,6 +196,8 @@ class MinerUParser(DocumentParser):
         except PermissionError as exc:
             raise InvalidRequestError("file_permission_denied", str(exc), "input") from exc
         source_suffix = suffix
+        if self.tier == "hybrid" and suffix in IMAGE_EXTENSIONS:
+            raise InvalidRequestError("invalid_request", "Hybrid requires a PDF. Select another tier for images.", "tier")
 
         pagination = None
         if suffix in IMAGE_EXTENSIONS:

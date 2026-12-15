@@ -28,16 +28,17 @@ def test_i18n_launch_and_component_contract(tmp_path: Path) -> None:
     )
     dictionary = demo._mineru_kit_launch_kwargs["i18n"].translations_dict
     assert dictionary == translations()
-    assert dictionary["zh-TW"] == dictionary["zh-CN"]
+    assert all(locale == dictionary["en"] for locale in dictionary.values())
     # 只注册项目命名空间，原生组件的日语等词典继续由 Gradio 管理。
     assert set(dictionary) == {"en", "zh", "zh-CN", "zh-TW"}
     assert all(key.startswith("mineru.") for locale in dictionary.values() for key in locale)
     checkbox = next(block for block in demo.blocks.values() if block.__class__.__name__ == "Checkbox")
     assert checkbox.info.key == "mineru.force_ocr_info"
-    assert dictionary["zh-CN"][checkbox.info.key] == "忽略 PDF 文本层并进行 OCR"
     assert dictionary["en"][checkbox.info.key] == "Ignore the PDF text layer and perform OCR"
     assert "__MINERU_I18N__" not in demo._mineru_kit_js
     assert "__MINERU_STATUS_TIMER__" not in demo._mineru_kit_js
+    assert localized_text("clear").endswith(">Clear</span>")
+    assert localized_message("Completed (0.25s)").endswith(">Completed (0.25s)</span>")
 
 
 def test_bilingual_errors_and_html_keep_untrusted_details_as_text() -> None:

@@ -21,6 +21,7 @@
         action = "reset";
     }
     if (action === "reset") {
+        window.__mineruHistory?.reset();
         state.sourceId = window.__mineruPdfPreview?.sourceId || "";
         state.runId = "";
         state.pending.clear();

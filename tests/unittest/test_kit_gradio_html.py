@@ -362,7 +362,7 @@ def test_html_images_are_served_by_gradio(tmp_path: Path) -> None:
     output = next(component for component in demo.blocks.values() if "mineru-markdown-output" in (component.elem_classes or []))
     assert isinstance(output, gr.HTML)
     handlers = [fn for fn in demo.fns.values() if fn.name == "handler"]
-    assert len(handlers) == 7 and all(len(fn.inputs) == 2 for fn in handlers)
+    assert len(handlers) == 8 and all(len(fn.inputs) == 2 for fn in handlers)
     handler = _download_handler("html", tmp_path / "output")
     path, receipt = handler(
         artifacts.as_state(),
@@ -394,6 +394,7 @@ def test_archive_failure_does_not_poison_retry(tmp_path: Path, monkeypatch: pyte
         patch.setattr(zipfile.ZipFile, "write", fail_image)
         with pytest.raises(OSError, match="image read failed"):
             render_download(artifacts.as_state(), "markdown")
-    assert not list(artifacts.downloads_dir.iterdir())
+    assert not list(artifacts.root.glob("*.zip"))
+    assert not list(artifacts.root.glob(".*.zip.*"))
     with zipfile.ZipFile(render_download(artifacts.as_state(), "markdown")) as archive:
         assert len(archive.namelist()) == 2

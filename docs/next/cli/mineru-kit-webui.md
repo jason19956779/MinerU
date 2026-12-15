@@ -74,13 +74,13 @@ mineru-kit webui \
 | `--api-url` | 已有 V1 API base URL；不传则自动启动本地 server。 |
 | `--api-key` | Bearer API Key；省略时读取 `MINERU_API_KEY`。 |
 | `--server-name` / `--server-port` | Gradio UI 的监听地址和端口；省略端口时自动寻找空闲端口。 |
-| `--output-dir` | 本地 UI 产物根目录，默认 `./output`。 |
+| `--output-dir` | 本地 UI 产物根目录，默认 `./gradio_output`。 |
 | `--max-pages` | PDF 和拆成多页的图片每次最多可解析的页数。取值为正整数，省略时不限页数。单页图片及其他格式不受此限制。 |
 | `--task-timeout` | 托管 worker 的单文件执行期限，单位秒，默认 `3600`，必须为正整数；外部 `--api-url` 模式由远端配置期限。 |
-| `--tier` | 自托管 API Server 的上限：`auto`（默认）、`flash`、`basic`、`standard`、`advanced`；指定 `--api-url` 时忽略。 |
+| `--tier` | 自托管 API Server 支持 `auto`（默认）、`flash`、`basic`、`standard`、`advanced` 和 `hybrid`。指定 `--api-url` 时忽略。 |
 | `--concurrency`、`--api-server-concurrency` | 网页与 Gradio API 共用的转换并发数，必须为正整数。托管 worker 使用相同的值，默认 1。指定 `--api-url` 时默认由服务端排队，显式值只限制这份 WebUI。命令行优先于环境变量 `MINERU_WEBUI_CONCURRENCY`。 |
 | `--api-server-preload-models` | 在自动启动阶段预加载模型。 |
-| `--api-server-disable-image-analysis` | 自动启动 server 时关闭图片分析。 |
+| `--disable-image-analysis` / `--enable-image-analysis` | 本地 Advanced 与 Hybrid 默认保留原图和图注，跳过生成式图片描述和图表数据。可显式开启。两项均支持 `--api-server-` 前缀。外部 API 的行为由服务端决定。 |
 | `--enable-example` | 显示当前工作目录 `examples/` 中的示例文件。 |
 | `--enable-api` | 暴露 Gradio 转换事件 API。 |
 
@@ -106,7 +106,7 @@ SDK 的 `MinerUApiParser(poll_timeout_seconds=3600)` 控制客户端等待预算
 
 界面一次提交一个文件，支持 `filetypes.PARSEABLE_EXTENSIONS` 中的 PDF、图片、Office/ODF、RTF、HTML、MHTML/MHT、CSV/TSV、EPUB 和 OFD。
 
-解析 tier 使用原生离散滑块选择，上方即时显示当前档位。滑块按 `flash → basic → standard → advanced` 排列，只包含所连接服务发布的 PDF/图片档位。界面与 Tasks 省略 tier 共用 `standard → basic → flash → advanced` 选择规则，仅服务只开放 advanced 时默认选 advanced；仅有一个档位时隐藏滑块，保留固定档位说明。
+顶部菜单按 `flash → basic → standard → advanced → hybrid` 排列，仅显示服务可用的档位。Hybrid 仅用于 PDF。界面与 Tasks 省略 tier 时均按 `standard → basic → flash → advanced → hybrid` 选择默认档位。
 
 上传 Office/ODF、RTF、HTML、MHTML/MHT、CSV/TSV、EPUB、OFD 时，显示固定 `flash` 并隐藏滑块，不要求服务在 tiers 中发布 flash。界面记住本会话最后一次未锁定的档位，连续更换这类文件不会覆盖记忆；切回 PDF/图片或清除文件时恢复此前选择。PDF/图片之间切换继续保留当前档位。锁定与恢复同时更新档位标签、页码控件和转换按钮，无需向 Python 发送滑块拖动请求。
 
@@ -150,13 +150,17 @@ Gradio 首先发现 `/v1/health` 和 `/v1/tiers`，然后通过 `MinerUApiParser
 
 Gradio 转换事件在原有输出末尾追加 Structured Content JSON 文本，既有输出的位置保持不变。
 
-下载按钮位于右侧结果栏的标签行最右端，图标右侧按界面语言显示“下载”或“Download”，鼠标悬停或键盘聚焦即可展开菜单。菜单包含 Markdown、JSON、HTML、DOCX、LaTeX、EPUB 和 PDF。下载文件由 Gradio 从本次保存的结果按需生成，不新增 API job 输出格式。Markdown 和 JSON 分别下载独立 ZIP，根目录放置同名 `.md` 或 `.json`，图片放在 `images/`，正文及 JSON 图片字段使用相对路径。JSON 内容使用 Structured Content，不包含 Middle JSON。LaTeX 下载包包含 `.tex` 与 `images/`，可交给 XeLaTeX 使用；Gradio 不自动执行 TeX 编译。预览和下载的单个 HTML 均使用当前 Gradio 服务的图片 HTTP 链接，不嵌入 base64；链接可用性取决于当前服务和任务文件。
+右侧结果栏左侧显示当前结果的解析档位和实际 OCR 状态，中间是 Markdown 和 JSON 标签，右侧是 Download。History 在当前标签页内按成功的解析任务保留最近的结果，最多十次，受预览缓存容量限制。同一份文件重复解析无须先点 Clear。选择历史结果可恢复预览和下载。
+
+下载文件由 Gradio 从选中的结果按需生成，不新增 API job 输出格式。Markdown (Base64 images) 下载单个 `.md`，将引用的本地图片嵌入正文。Markdown (ZIP + images) 和 JSON 分别下载独立 ZIP，根目录放置同名 `.md` 或 `.json`，全部图片放在 `images/`，正文及 JSON 图片字段使用相对路径。JSON 内容使用 Structured Content，不包含 Middle JSON。LaTeX 下载包包含 `.tex` 与 `images/`，可交给 XeLaTeX 使用；Gradio 不自动执行 TeX 编译。预览和下载的单个 HTML 均使用当前 Gradio 服务的图片 HTTP 链接，不嵌入 base64；链接可用性取决于当前服务和任务文件。菜单也支持 DOCX、EPUB 和 PDF。
 
 图片名称使用原始零基页索引和所属父块的 `type/index`，例如 `images/page_1_image_3.jpg` 表示原第 2 页、索引为 3 的图片块。整表截图使用 `page_1_table_3.jpg`，表内图片按出现顺序使用 `page_1_table_image_3_1.png`、`page_1_table_image_3_2.png`。裁页不会重新编号，下载打包保持相同图片名称；代码和算法不生成截图。历史任务不迁移，重新转换后使用该命名。
 
 每次选择格式后，按钮会显示“准备中”，文件就绪后自动开始下载，无需再次点击。再次下载时，HTML 根据当前访问地址重新生成，其他格式复用已有文件；生成失败时显示错误并允许重试。清除、更换文件或重新解析会使旧下载请求失效。
 
-每次上传的稳定输入保存在 `output-dir/gradio/sources/<source-id>/`，图片只在此转换一次 PDF。每次解析的 Middle JSON、基础文本产物和图片资源保存在独立的 `output-dir/gradio/<run-id>/`。PDF 输入不生成 `origin.pdf`，结果持久化也不重新生成预览文件。清除或关闭会话会释放无使用者且无成功结果引用的准备文件；成功结果引用的输入沿用输出目录的保留周期。所有路径都限定在各自的源目录或结果目录中。
+每次解析在输出根目录下创建 `YYYY-MM-DD-HH-MM 文章标题/`。标题优先使用 PDF 元数据，其次为首页识别的文档标题，最后使用原文件名。同一分钟内的重名目录追加 ` (2)` 等序号。原始 PDF 归档在 `sources/文章标题 - SHA256前7位.pdf`，重名时校验完整摘要，内容相同则复用，前缀冲突时延长摘要。
+
+解析目录内的 `metadata.json` 记录带时区的完成时间、MinerU 和 DocVortex 版本、解析档位、模式、页码、原件路径和 SHA-256 摘要。`source.path` 相对于输出根目录，`files` 中的路径相对于解析目录，涵盖 Markdown、两份 JSON、图片和按需生成的下载文件。清单自身不参与摘要计算。下载文件直接保存在解析目录中，下载不会改变解析完成时间。上传预览暂存于 Gradio 缓存，清空界面不会删除已归档的结果。
 
 ## 界面语言
 
@@ -189,3 +193,9 @@ Gradio 使用 Tasks 能力发现和逐文件 `upload` 描述，固定使用 PUT 
 
 HF Demo 使用该接口将输入准备、页数、选页与持久化委托 CPU sidecar，生产与预检共用界面构建入口，不再替换 Gradio 模块函数。
 HF 适配代码要求支持此协议与 `document_io` 参数的 MinerU；跨越该接口升级边界时，应成对更新或回滚宿主与 MinerU。
+
+## Hybrid PDF scans
+
+Choose `hybrid` for academic PDF layout reconstruction and SaT paragraph linking. Standard remains the default on a Standard-capable server. Hybrid requires the Standard models and two verified local files. Run `mineru-kit models download --tier hybrid --source huggingface` during setup and check with `mineru-kit models verify --tier hybrid`. The paragraph resolver runs locally and never downloads files during a scan. Use Standard for standalone images.
+
+Hybrid returns a compact `pipeline.json` in the default task ZIP. Gradio archives the same information in `metadata.json` under `pipeline`. It includes the selected settings, model revisions and SHA-256 values, link counts and parser duration. Middle JSON retains its existing schema.

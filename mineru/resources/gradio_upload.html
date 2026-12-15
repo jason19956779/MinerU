@@ -3,6 +3,14 @@
     <input type="file" accept="{{ACCEPT}}" aria-label="{{UPLOAD_LABEL}}"
            data-mineru-i18n-key="upload_drop" data-mineru-i18n-attr="aria-label" />
     <span class="mineru-upload-empty" aria-hidden="true">
+        <svg class="mineru-drop-icon" width="64" height="60" viewBox="0 0 64 60" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+            <rect x="12" y="9" width="33" height="42" rx="5" transform="rotate(-12 28 30)" fill="currentColor" fill-opacity=".12"/>
+            <path d="M27 7h15l11 11v31a5 5 0 0 1-5 5H27a5 5 0 0 1-5-5V12a5 5 0 0 1 5-5Z" fill="var(--background-fill-primary)"/>
+            <path d="M42 7v11h11M37 42V26m-7 7 7-7 7 7"/>
+        </svg>
+        <strong data-mineru-i18n-key="drop_title">Drop a file here</strong>
+        <span data-mineru-i18n-key="drop_hint">or paste from your clipboard</span>
+        <span class="mineru-choose" data-mineru-i18n-key="choose_file">Choose file</span>
         <span class="mineru-upload-actions">
             <span class="mineru-upload-action">
                 <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="0 0 24 24" fill="none"

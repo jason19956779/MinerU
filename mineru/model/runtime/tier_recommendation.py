@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ...types import TIERS, Tier, select_default_task_tier
+from ...types import TIERS, TIERS_BY_SERVER_TIER, Tier, select_default_task_tier
 from .cpu_threads import effective_cpu_count
 from .device_state import cached_runtime_device, resolve_runtime_device
 from .device_types import OnnxSelection, TorchDeviceSelection
@@ -55,15 +55,20 @@ class TierHardware:
     reason: str = "cpu"
 
 
-def tiers_for_hardware(hardware: TierHardware) -> frozenset[Tier]:
-    """GPU 开放全部档位；CPU 至少 4 核开放 Basic，至少 12 核开放 Standard。"""
+def _ceiling_for_hardware(hardware: TierHardware) -> Tier:
+    """Determine the highest server tier ceiling supported by the detected hardware."""
     if hardware.advanced_gpu:
-        return frozenset(TIERS)
+        return "advanced"
     if hardware.cpu_count >= 12:
-        return frozenset(TIERS[:3])
+        return "standard"
     if hardware.cpu_count >= 4:
-        return frozenset(TIERS[:2])
-    return frozenset(("flash",))
+        return "basic"
+    return "flash"
+
+
+def tiers_for_hardware(hardware: TierHardware) -> frozenset[Tier]:
+    """GPU 开放全部档位；CPU 至少 4 核开放 Basic，至少 12 核开放 Standard 及 Hybrid。"""
+    return frozenset(TIERS_BY_SERVER_TIER[_ceiling_for_hardware(hardware)])
 
 
 def recommend_tiers(*, vlm_config: VlmConfig | None = None) -> TierRecommendation:
@@ -122,6 +127,7 @@ def recommend_tiers(*, vlm_config: VlmConfig | None = None) -> TierRecommendatio
 
     tiers = tiers_for_hardware(hardware)
     ordered = tuple(tier for tier in TIERS if tier in tiers)
+    ceiling = _ceiling_for_hardware(hardware)
     logger.info(
         "Recommended API tiers: {} (available CPUs: {}, reason: {})",
         ",".join(ordered),
@@ -131,7 +137,7 @@ def recommend_tiers(*, vlm_config: VlmConfig | None = None) -> TierRecommendatio
     default = select_default_task_tier(tiers)
     assert default is not None  # 硬件推荐始终包含 Flash，必定存在请求默认档位。
     return TierRecommendation(
-        ordered[-1],
+        ceiling,
         ordered,
         default,
         hardware.reason,

@@ -101,7 +101,7 @@ def test_pdfjs_manifest_matches_bundled_files() -> None:
     assert manifest["version"] == "6.3.289"
     assert manifest["source"].endswith("pdfjs-dist-6.3.289.tgz")
     # Finder 可能在浏览资源目录时写入本机元数据，校验仍只针对发行文件。
-    assert {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and path.name != ".DS_Store"} == {
+    assert {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file() and path.name != ".DS_Store"} == {
         "manifest.json",
         *manifest["sha256"],
     }

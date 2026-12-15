@@ -113,8 +113,9 @@ def test_public_conversion_releases_runs(tmp_path: Path, with_session: bool, out
             if not with_session:
                 assert sources.current == {}
                 assert sources.revisions == {}
-                directories = list((tmp_path / "output/gradio/sources").glob("*"))
-                assert len(directories) == (index + 1 if outcome == "success" else 0)
+                archived = list((tmp_path / "output/sources").glob("*"))
+                assert len(archived) == (1 if outcome == "success" else 0)
+                assert not list(sources.output_root.glob("*"))
             if outcome == "success":
                 state = response[6]
                 assert state and Path(state["root"]).is_dir()
@@ -355,7 +356,7 @@ def test_native_example_ready_does_not_wait_for_previous_preparation(tmp_path: P
             await asyncio.gather(*pending, return_exceptions=True)
         assert "expired" in json.loads(old.result())["error"]
         closing.result()
-        assert not (tmp_path / "output/gradio/sources" / ("a" * 32)).exists()
+        assert not (sources.output_root / ("a" * 32)).exists()
         assert request.session_hash not in sources.current and request.session_hash not in sources.revisions
 
     asyncio.run(scenario())
@@ -401,7 +402,7 @@ def test_conversion_and_poll_are_full_non_generator_responses(tmp_path: Path, mo
             assert response["is_generating"] is False and response["iterator"] is None
             receipt = json.loads(response["data"][0])
             assert receipt["run_id"] == f"{index:032x}"
-            assert len(receipt["outputs"]) == 15
+            assert len(receipt["outputs"]) == 16
             status = await app.process_api(poll, [_ticket(index)], state=session, request=request, session_hash="serial")
             snapshot = json.loads(status["data"][0])
             assert snapshot["terminal"] and snapshot["sequence"] == receipt["sequence"]
@@ -529,9 +530,10 @@ def test_public_image_range_uses_prepared_pdf(tmp_path: Path, legacy: bool, monk
             assert state["output_page_count"] == "21"
             path = Path(state["parse_path"])
             call = client.parse_file.await_args
-            assert call.args == (path,) and call.kwargs["page_range"] == expected and call.kwargs["ocr_mode"] == "auto"
+            assert call.args[0].read_bytes() == path.read_bytes()
+            assert call.kwargs["page_range"] == expected and call.kwargs["ocr_mode"] == "auto"
             assert host.calls[-1] == ("persist", source.resolve(), tmp_path, expected)
-            assert (("metadata", str(path)) in host.calls) == legacy
+            assert (("metadata", str(call.args[0])) in host.calls) == legacy
 
     try:
         asyncio.run(scenario())

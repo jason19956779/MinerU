@@ -369,7 +369,7 @@ class ManagedLocalRouter:
         *,
         tier: ServerStartupTier = "auto",
         concurrency: int = 1,
-        disable_image_analysis: bool = False,
+        disable_image_analysis: bool = True,
         preload_models: bool = False,
         api_key: str | None = None,
         task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,

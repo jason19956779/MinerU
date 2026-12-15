@@ -180,7 +180,12 @@ def test_html_preview_preserves_resources_without_server_requests(
         """禁止服务端连接网络，使任何资源下载回归立即失败。"""
         pytest.fail("HTML preview must not fetch resources on the server")
 
-    monkeypatch.setattr(socket.socket, "connect", reject_connection)
+    async def preview() -> str:
+        # Windows initializes the event loop with a loopback socket pair.
+        with monkeypatch.context() as guard:
+            guard.setattr(socket.socket, "connect", reject_connection)
+            return await prepare_source_preview(str(source), json.dumps({"id": 1, "path": str(source)}))
+
     payload = (
         '<html><head><link rel="canonical" href="https://blog.csdn.net/article/1">'
         '<link rel="stylesheet" href="https://csdnimg.cn/base.css"></head><body>'
@@ -193,7 +198,7 @@ def test_html_preview_preserves_resources_without_server_requests(
     ).encode()
     source = tmp_path / f"page.{suffix}"
     source.write_bytes(payload)
-    receipt = json.loads(asyncio.run(prepare_source_preview(str(source), json.dumps({"id": 1, "path": str(source)}))))
+    receipt = json.loads(asyncio.run(preview()))
     document = html.fromstring(_frame_document(receipt["html"]))
     original = html.fromstring(payload)
     for selector in ("//picture/source", "//img", "//link[@rel='stylesheet']"):

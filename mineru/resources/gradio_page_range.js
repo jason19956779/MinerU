@@ -18,11 +18,12 @@
     const flashOnly = flashOnlyExtensions.some((extension) => path.toLowerCase().endsWith(`.${extension}`));
     // 只记住未锁定时的用户选择；文件切换和晚到元数据不能把临时 Flash 写回偏好。
     if (!tierSelection.locked && tiers[position] !== undefined) tierSelection.tier = tiers[position];
-    const effectivePosition = Math.max(0, tiers.indexOf(tierSelection.tier));
+    const isImage = imageExtensions.some((extension) => path.toLowerCase().endsWith(`.${extension}`));
+    const requested = isImage && tierSelection.tier === "hybrid" ? "standard" : tierSelection.tier;
+    const effectivePosition = Math.max(0, tiers.indexOf(requested));
     const selectedTier = flashOnly ? "flash" : tiers[effectivePosition];
     tierSelection.locked = flashOnly;
     const isPdf = path.toLowerCase().endsWith(".pdf");
-    const isImage = imageExtensions.some((extension) => path.toLowerCase().endsWith(`.${extension}`));
     const expectsMetadata = isPdf || isImage;
     const fileChanged = previous?.path !== path;
     const state = !fileChanged ? { ...previous } : {
@@ -100,8 +101,8 @@
         update({ interactive: Boolean(path) && sourceReady === path && (!expectsMetadata || count > 0) }),
         update({ value: escapeHtml(notice), visible: Boolean(notice) }),
         // 同时更新公开 API 数值与胶囊状态；程序赋值不触发胶囊的 input 事件。
-        update({ value: effectivePosition }),
-        update({ value: effectivePosition, props: { selected_tier: selectedTier, locked: flashOnly } }),
+        update({ value: requested === "hybrid" ? tiers.indexOf("standard") : effectivePosition }),
+        update({ value: effectivePosition, props: { selected_tier: selectedTier, locked: flashOnly, image_input: isImage } }),
         JSON.stringify(tierSelection),
         number(start, text("start_page_short")),
         number(end, text("end_page_short")),

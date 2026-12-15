@@ -68,12 +68,15 @@ def test_programmatic_max_pages_validation(value: object) -> None:
 
 
 @pytest.mark.parametrize("external", [False, True])
-@pytest.mark.parametrize(("env", "args", "expected"), [
-    (None, [], None),
-    ("3", [], 3),
-    ("3", ["--concurrency", "1"], 1),
-    ("invalid", ["--api-server-concurrency", "4"], 4),
-])
+@pytest.mark.parametrize(
+    ("env", "args", "expected"),
+    [
+        (None, [], None),
+        ("3", [], 3),
+        ("3", ["--concurrency", "1"], 1),
+        ("invalid", ["--api-server-concurrency", "4"], 4),
+    ],
+)
 def test_webui_concurrency_from_cli(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, external: bool, env: str | None, args: list[str], expected: int | None
 ) -> None:
@@ -130,7 +133,10 @@ def test_launch_forwards_limit_and_versioned_assets(monkeypatch: pytest.MonkeyPa
     managed_server.assert_not_called()
 
 
-def test_launch_forwards_managed_options_and_stops_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("disabled", [True, False])
+def test_launch_forwards_managed_options_and_stops_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, disabled: bool
+) -> None:
     """验证无远程地址时托管 API server 沿用配置、不禁用档位并在退出时停止。"""
     captured: dict[str, object] = {}
 
@@ -167,7 +173,7 @@ def test_launch_forwards_managed_options_and_stops_server(monkeypatch: pytest.Mo
         enable_api=True,
         tier="standard",
         api_server_concurrency=2,
-        api_server_disable_image_analysis=False,
+        api_server_disable_image_analysis=disabled,
         api_server_preload_models=False,
     )
 
@@ -175,7 +181,7 @@ def test_launch_forwards_managed_options_and_stops_server(monkeypatch: pytest.Mo
         "tier": "standard",
         "concurrency": 2,
         "task_timeout_seconds": 3600,
-        "disable_image_analysis": False,
+        "disable_image_analysis": disabled,
         "preload_models": False,
         "api_key": None,
     }

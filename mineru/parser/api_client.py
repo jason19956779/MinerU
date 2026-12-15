@@ -917,6 +917,14 @@ def _parse_result_from_zip_bytes(
                     _inline_image_sidecars(mid_json, images)
             result = _parse_result_from_middle_json(mid_json)
             _read_pagination_sidecars(archive, result)
+            if "pipeline.json" in archive.namelist():
+                try:
+                    metadata = json.loads(_read_bounded_member(archive, archive.getinfo("pipeline.json"), 65536))
+                    if not isinstance(metadata, dict):
+                        raise ValueError("Expected pipeline metadata object")
+                    result.pipeline_metadata = metadata
+                except ValueError as exc:
+                    raise _V1APIError("invalid_pipeline_metadata", str(exc)) from exc
             return result
     except zipfile.BadZipFile as exc:
         raise _V1APIError("invalid_zip_output", "zip output is not a valid ZIP archive") from exc

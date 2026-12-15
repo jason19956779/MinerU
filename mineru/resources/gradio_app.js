@@ -15,6 +15,30 @@
     (__MINERU_TRACE__)();
     const statusTimer = (__MINERU_STATUS_TIMER__)(i18n);
     window.__mineruStatusPanel = statusTimer;
+    const setPages = (pages, open) => {
+        pages.classList.toggle("is-open", open);
+        pages.querySelector(".mineru-pages-toggle")?.setAttribute("aria-expanded", String(open));
+    };
+    document.addEventListener("click", event => {
+        const pages = document.querySelector(".mineru-pages-menu");
+        if (pages && event.target.closest?.(".mineru-pages-toggle")) setPages(pages, !pages.classList.contains("is-open"));
+        else if (pages && !pages.contains(event.target)) setPages(pages, false);
+        for (const menu of document.querySelectorAll(".mineru-about, .mineru-recent")) {
+            if (!menu.contains(event.target)) menu.open = false;
+        }
+    });
+    document.addEventListener("keydown", event => {
+        if (event.key !== "Escape") return;
+        const pages = document.querySelector(".mineru-pages-menu.is-open");
+        if (pages) {
+            pages.querySelector(".mineru-pages-toggle")?.focus();
+            setPages(pages, false);
+        }
+        for (const menu of document.querySelectorAll(".mineru-about, .mineru-recent")) {
+            if (menu.open) menu.querySelector("summary").focus();
+            menu.open = false;
+        }
+    });
     // HTML 回调和前端事件使用同一份词典与首选语言规则。
     const localizeMineruCustomText = () => i18n.localize();
 
@@ -52,6 +76,8 @@
 
     // 自定义 HTML 由 Gradio 动态重绘，统一在 DOM 变更后补本地化和忽略状态。
     const refreshMineruCustomHtml = () => {
+        const ocr = document.querySelector(".mineru-force-ocr label");
+        if (ocr && !ocr.title) ocr.title = i18n.text("force_ocr_info");
         statusTimer.sync();
         localizeMineruCustomText();
         applyOfficePreviewNoticePreference();

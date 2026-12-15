@@ -1,10 +1,14 @@
 # Copyright (c) Opendatalab. All rights reserved.
 from __future__ import annotations
 
+import hashlib
 import re
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
@@ -83,6 +87,8 @@ class ModelRepo:
     local_name: str = ""
     paths: dict[str, str] = field(default_factory=dict)
     download_mode: DownloadMode = "full"
+    revision: str = ""
+    sha256: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """缺少本地名称时使用稳定仓库名。"""
@@ -281,9 +287,49 @@ def _source_repo_id(repo: ModelRepo, model_source: str) -> str:
     return repo.repos[model_source]
 
 
+@lru_cache(maxsize=16)
+def _file_digest(path: Path, size: int, modified: int, changed: int, inode: int) -> str:
+    """Reuse checks only while the file identity, size and timestamps agree."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _matches_digest(path: Path, expected: str) -> bool:
+    try:
+        stat = path.stat()
+        return _file_digest(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino) == expected
+    except OSError:
+        return False
+
+
+def _download_pinned(repo: ModelRepo, repo_id: str, patterns: list[str] | None) -> dict[str, int]:
+    from huggingface_hub import hf_hub_download
+
+    files = {}
+    for name in filter_repo_objects(repo.sha256, allow_patterns=patterns):
+        source = Path(hf_hub_download(repo_id=repo_id, filename=name, revision=repo.revision))
+        target = repo.local_dir() / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            staged = Path(tmp.name)
+        try:
+            shutil.copyfile(source, staged)
+            if not _matches_digest(staged, repo.sha256[name]):
+                raise ValueError(f"SHA-256 mismatch for {repo.name}/{name} at {repo.revision}")
+            staged.replace(target)
+            files[name] = target.stat().st_size
+        finally:
+            staged.unlink(missing_ok=True)
+    if not files:
+        raise ValueError(f"No pinned files match the requested paths for {repo.name}")
+    return files
+
+
 def _snapshot_download(model_source: ResolvedRemoteModelSource, repo: ModelRepo, patterns: list[str] | None) -> dict[str, int]:
     """按远程预期清单下载并校验快照，返回可用于本地复用检查的文件及大小。"""
     repo_id = _source_repo_id(repo, model_source)
+    if repo.revision:
+        return _download_pinned(repo, repo_id, patterns)
     local_dir = repo.local_dir()
     local_dir.parent.mkdir(parents=True, exist_ok=True)
     if model_source == "huggingface":
@@ -355,6 +401,8 @@ def _verify_paths(repo: ModelRepo, paths: Sequence[str | ModelPath]) -> ModelRea
 def _model_path_missing(path: ModelPath) -> list[str]:
     """验证请求范围内的完成清单，目录继承祖先清单时也必须包含自身文件。"""
     local_path = path.local_path()
+    if path.relative_path in path.repo.sha256:
+        return [] if _matches_digest(local_path, path.repo.sha256[path.relative_path]) else [path.relative_path]
     repo_root = path.repo.local_dir()
     try:
         local_path.relative_to(repo_root)

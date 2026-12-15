@@ -62,6 +62,7 @@ _build/
 
 
 output/
+gradio_output/
 .coverage
 
 # E2E 测试工作目录（.e2e/fixtures-cache 跨 session 复用）

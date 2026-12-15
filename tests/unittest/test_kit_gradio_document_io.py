@@ -102,11 +102,12 @@ def test_callbacks_share_injected_io_without_crossing_app_instances(tmp_path: Pa
                 request = SimpleNamespace(session_hash="same-session")
                 receipt = json.loads(await callbacks[callback_name](str(source), 0, raw_range, True, ticket, request))
                 outputs = receipt["outputs"]
-                state = {"root": str(tmp_path / f"output-{index}" / "gradio" / outputs[6])}
+                state = {"root": str(tmp_path / f"output-{index}" / outputs[6])}
                 assert Path(state["root"]).name == outputs[6]
                 assert receipt["run_id"] == f"{index + 1:032x}"
             assert "Completed" in outputs[0] and outputs[1] and outputs[-1]
-            assert Path(state["root"]).parent == tmp_path / f"output-{index}" / "gradio"
+            assert Path(state["root"]).parent == tmp_path / f"output-{index}"
+            assert (Path(state["root"]) / "metadata.json").is_file()
             assert host.calls == [
                 ("metadata", str(source)),
                 ("range", client.parse_file.call_args.args[0], raw_range, index + 1),
@@ -204,7 +205,9 @@ def test_cancelled_host_work_retains_slot_until_sync_operation_finishes(tmp_path
             old_run.cancel()
             second = asyncio.create_task(service.execute(new_run, inputs, public_base_url="http://localhost:7860"))
             tasks.append(second)
-            await asyncio.sleep(0.03)
+            async with asyncio.timeout(3):
+                while "Queued locally" not in new_run.state.message and not second.done():
+                    await asyncio.sleep(0.01)
             assert slot.locked() and not first.done() and not second.done()
             assert client.parse_file.await_count == (0 if stage == "range" else 1)
             assert "Queued locally" in new_run.state.message

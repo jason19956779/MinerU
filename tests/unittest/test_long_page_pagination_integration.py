@@ -445,7 +445,8 @@ def test_gradio_caps_the_previewed_document(tmp_path: Path, ext: str) -> None:
         service.max_pages = 5
         accepted = await service.execute(ConversionRun("b"), request, public_base_url="http://test.local")
         assert isinstance(accepted, ConversionSuccess)
-        assert accepted.output.preview.pdf_path == client.parse_file.await_args.args[0] == source.parse_path
+        assert client.parse_file.await_args.args[0] == source.parse_path
+        assert accepted.output.preview.pdf_path.read_bytes() == source.parse_path.read_bytes()
         if ext == "pdf":
             exported = ParseResult.from_json(accepted.output.artifacts.middle_json_path.read_text())
             assert (
@@ -537,7 +538,7 @@ def test_gradio_atomic_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(os, "replace", fail_plan)
     with pytest.raises(OSError, match="plan write failed"):
         prepare_source(path, source_id="b" * 32, output_root=tmp_path)
-    assert not list((tmp_path / "gradio/sources").iterdir())
+    assert not (tmp_path / ("b" * 32)).exists()
 
 
 @pytest.fixture

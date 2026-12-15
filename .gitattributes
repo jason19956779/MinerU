@@ -7,3 +7,6 @@
 *.sh text eol=lf
 # PDF 回归样例按二进制保存，保留交叉引用表的定长字节。
 tests/fixtures/kit/*.pdf binary
+
+# Preserve the exact bytes in the PDF.js SHA-256 manifest on every platform.
+mineru/resources/pdf_preview/vendor/pdfjs/** -text

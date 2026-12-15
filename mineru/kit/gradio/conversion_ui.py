@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import quote
 
-from .conversion import ConversionCancelled, ConversionFailure, ConversionOutcome
+from .conversion import ConversionCancelled, ConversionFailure, ConversionOutcome, ConversionSuccess
 from .i18n import preview_placeholder
 
 
@@ -93,6 +93,8 @@ def build_conversion_receipt(
             "run_id": run_id,
             "sequence": sequence,
             "ready_at": time.time(),
+            "scan_level": outcome.output.scan_level if isinstance(outcome, ConversionSuccess) else "",
+            "parse_mode": outcome.output.parse_mode if isinstance(outcome, ConversionSuccess) else "",
             "outputs": values[:6] + values[7:],
         },
         ensure_ascii=False,

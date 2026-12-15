@@ -45,12 +45,14 @@ def parse_cmd(
         help=t("Output format: markdown, middle_json, zip"),
     ),
     verbose: bool = typer.Option(False, "-v", "--verbose", help=t("Verbose output")),
-    tier: str | None = typer.Option(None, "--tier", help=t("Parse tier: flash, basic, standard, advanced")),
+    tier: str | None = typer.Option(None, "--tier", help=t("Parse tier: flash, basic, standard, advanced, hybrid")),
     remote: bool = typer.Option(False, "--remote", help=t("Use mineru.net official remote parse service")),
     remote_url: str | None = typer.Option(None, "--remote-url", help=t("Use a custom remote parse service URL")),
     api_key: str | None = typer.Option(None, "--api-key", help=t("API key for remote parse service")),
     ocr_mode: str = typer.Option("auto", "--ocr-mode", help=t("OCR mode: auto, txt, ocr")),
-    disable_image_analysis: bool = typer.Option(False, "--disable-image-analysis", help=t("Disable image analysis")),
+    disable_image_analysis: bool = typer.Option(
+        True, "--disable-image-analysis/--enable-image-analysis", help=t("Preserve figures without generated interpretation")
+    ),
 ) -> None:
     """Parse files or directories into markdown, middle JSON, or zip outputs."""
     try:

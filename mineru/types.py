@@ -89,6 +89,7 @@ Tier = Literal[
     "basic",
     "standard",
     "advanced",
+    "hybrid",
 ]
 
 TIERS: tuple[Tier, ...] = (
@@ -96,6 +97,7 @@ TIERS: tuple[Tier, ...] = (
     "basic",
     "standard",
     "advanced",
+    "hybrid",
 )
 
 TIER_ORDER: dict[Tier, int] = {
@@ -103,6 +105,7 @@ TIER_ORDER: dict[Tier, int] = {
     "basic": 1,
     "standard": 2,
     "advanced": 3,
+    "hybrid": 4,
 }
 
 ServerTier = Literal[
@@ -110,6 +113,7 @@ ServerTier = Literal[
     "basic",
     "standard",
     "advanced",
+    "hybrid",
 ]
 
 SERVER_TIERS: tuple[ServerTier, ...] = (
@@ -117,22 +121,24 @@ SERVER_TIERS: tuple[ServerTier, ...] = (
     "basic",
     "standard",
     "advanced",
+    "hybrid",
 )
 
-# 启动模式包含自动推荐；实体档位与上限映射仍只包含四个解析档位。
-ServerStartupTier = Literal["auto", "flash", "basic", "standard", "advanced"]
+# 启动模式包含自动推荐；实体档位与上限映射仍只包含五个解析档位。
+ServerStartupTier = Literal["auto", "flash", "basic", "standard", "advanced", "hybrid"]
 SERVER_STARTUP_TIERS: tuple[ServerStartupTier, ...] = ("auto", *SERVER_TIERS)
 
 TIERS_BY_SERVER_TIER: dict[ServerTier, tuple[Tier, ...]] = {
     "flash": ("flash",),
     "basic": ("flash", "basic"),
-    "standard": ("flash", "basic", "standard"),
-    "advanced": ("flash", "basic", "standard", "advanced"),
+    "standard": ("flash", "basic", "standard", "hybrid"),
+    "hybrid": ("flash", "basic", "standard", "hybrid"),
+    "advanced": ("flash", "basic", "standard", "advanced", "hybrid"),
 }
 
 # Doclib 托管质量档位是服务上限，与下方的模型准备配置分开。
-ManagedServerTier = Literal["basic", "standard", "advanced"]
-MANAGED_SERVER_TIERS: tuple[ManagedServerTier, ...] = ("basic", "standard", "advanced")
+ManagedServerTier = Literal["basic", "standard", "advanced", "hybrid"]
+MANAGED_SERVER_TIERS: tuple[ManagedServerTier, ...] = ("basic", "standard", "advanced", "hybrid")
 
 DeploymentTier = Literal[
     "basic",
@@ -146,14 +152,14 @@ DEPLOYMENT_TIERS: tuple[DeploymentTier, ...] = (
 
 
 DEFAULT_QUALITY_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("standard", "basic")
-DEFAULT_TASK_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("standard", "basic", "flash", "advanced")
-QUALITY_TIERS: frozenset[Tier] = frozenset(("basic", "standard", "advanced"))
-CACHED_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("advanced", "standard", "basic", "flash")
+DEFAULT_TASK_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("standard", "basic", "flash", "advanced", "hybrid")
+QUALITY_TIERS: frozenset[Tier] = frozenset(("basic", "standard", "advanced", "hybrid"))
+CACHED_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("advanced", "hybrid", "standard", "basic", "flash")
 PARSING_RULE_TIER_SELECTION_ORDER: tuple[Tier, ...] = (*DEFAULT_QUALITY_TIER_SELECTION_ORDER, "flash")
 
 
 def validate_tier(tier: str | None) -> Tier:
-    """校验公开 tier 取值，保证入口只接受 flash/basic/standard/advanced。"""
+    """校验公开 tier 取值，保证入口只接受 flash/basic/standard/advanced/hybrid。"""
     normalized = (tier or "").strip().lower()
     if normalized in TIERS:
         return normalized  # type: ignore[return-value]

@@ -21,7 +21,7 @@ from test_kit_gradio import _middle_json, _pdf_bytes
 
 def test_pdf_preparation_preserves_bytes_and_image_has_one_pdf(tmp_path: Path) -> None:
     """PDF 原字节保存，图片预览与解析使用同一文件并保留原始类型。"""
-    pdf = tmp_path / "中文 #?.pdf"
+    pdf = tmp_path / "中文 #%.pdf"
     pdf.write_bytes(_pdf_bytes(3))
     prepared = prepare_source(pdf, source_id="a" * 32, output_root=tmp_path)
     assert prepared.source_path.read_bytes() == pdf.read_bytes()
@@ -34,7 +34,7 @@ def test_pdf_preparation_preserves_bytes_and_image_has_one_pdf(tmp_path: Path) -
     assert prepared.file_suffix == "png"
     assert prepared.preview_pdf_path == prepared.parse_path != prepared.source_path
     assert len(list(prepared.root.glob("*.pdf"))) == 1
-    assert PreparedSource.from_state(prepared.as_state(), source_root=tmp_path / "gradio/sources") == prepared
+    assert PreparedSource.from_state(prepared.as_state(), source_root=tmp_path) == prepared
 
     state = prepared.as_state()
     assert state.pop("output_page_count") == "1"
@@ -121,7 +121,7 @@ def test_repeated_image_conversion_reuses_prepared_pdf_bytes(tmp_path: Path) -> 
                 public_base_url="http://test.local",
             )
             assert isinstance(outcome, ConversionSuccess)
-            assert outcome.output.preview.pdf_path == prepared.preview_pdf_path
+            assert outcome.output.preview.pdf_path.read_bytes() == before
             assert outcome.output.preview.image_path is None
         assert io.prepare_source.call_count == 1
         assert client.parse_file.await_count == 2
@@ -134,23 +134,24 @@ def test_repeated_image_conversion_reuses_prepared_pdf_bytes(tmp_path: Path) -> 
     asyncio.run(scenario())
 
 
-def test_successful_result_retains_source_but_failed_prepare_can_retry(tmp_path: Path) -> None:
-    """成功结果引用的输入保留；失败准备清理目录且允许新修订重试。"""
+def test_failed_prepare_can_retry_and_releases_temporary_preview(tmp_path: Path) -> None:
+    """A successful retry keeps its preview until the selection is retired."""
     image = tmp_path / "bad.png"
     image.write_bytes(b"invalid")
 
     async def scenario() -> None:
-        """生成失败不泄漏半成品目录，成功后的清除不破坏已有文件输出。"""
+        """Check the temporary workspace independently of the persistent archive."""
         sources = SessionSources(LocalGradioDocumentIO(), tmp_path)
         with pytest.raises(Exception):
             await sources.prepare("s", image, "a" * 32, 1)
-        assert not (tmp_path / "gradio/sources" / ("a" * 32)).exists()
+        assert not (tmp_path / ("a" * 32)).exists()
         Image.new("RGB", (20, 30), "blue").save(image)
         prepared = await sources.prepare("s", image, "b" * 32, 2)
         _, lease = await sources.acquire("s", image)
-        await sources.release(lease, retain=True)
-        await sources.retire("s")
+        await sources.release(lease)
         assert prepared.parse_path.is_file()
+        await sources.retire("s")
+        assert not prepared.root.exists()
 
     asyncio.run(scenario())
 
@@ -195,7 +196,7 @@ def test_prepared_source_rejects_path_escape(tmp_path: Path) -> None:
     state = prepared.as_state()
     state["parse_path"] = str(tmp_path / "another.pdf")
     with pytest.raises(ValueError, match="escapes"):
-        PreparedSource.from_state(state, source_root=tmp_path / "gradio/sources")
+        PreparedSource.from_state(state, source_root=tmp_path)
 
 
 def test_materialization_never_opens_pdf_and_bbox_only_is_legal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,7 +261,7 @@ def test_new_source_ready_does_not_wait_for_retired_preparation(tmp_path: Path) 
         with pytest.raises(ValueError, match="expired"):
             await old
         await asyncio.gather(*registry.cleanups)
-        assert not (tmp_path / "gradio/sources" / ("a" * 32)).exists()
+        assert not (tmp_path / ("a" * 32)).exists()
         await registry.retire("s")
 
     asyncio.run(scenario())

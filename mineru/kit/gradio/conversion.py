@@ -50,6 +50,8 @@ class ConversionOutput:
     html: str
     structured_json: str
     preview: PreviewPlan
+    scan_level: str = ""
+    parse_mode: str = ""
 
 
 @dataclass(frozen=True)

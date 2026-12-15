@@ -31,6 +31,8 @@ class ParseResult:
     pagination_plan_json: str | None = field(default=None, compare=False, repr=False)
     pagination_plan_sha256: str | None = field(default=None, compare=False, repr=False)
 
+    pipeline_metadata: dict[str, object] = field(default_factory=dict, compare=False, repr=False)
+
     @property
     def pages(self) -> list[PageInfo]:
         """顶层页面列表，委托给 MiddleJson。"""

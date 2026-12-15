@@ -264,6 +264,7 @@ def test_webui_command_preserves_automatic_or_explicit_port(
     assert result.exit_code == 0, result.output
     launch.assert_called_once()
     assert launch.call_args.kwargs["server_port"] == expected_port
+    assert launch.call_args.kwargs["output_dir"] == "./gradio_output"
 
 
 @pytest.mark.parametrize("port", [0, -1, 65536])
@@ -922,6 +923,11 @@ def test_persist_and_render_all_gradio_download_formats(tmp_path: Path) -> None:
     assert not (artifacts.root / "model_output.json").exists()
     assert not list(artifacts.root.glob("*.zip"))
     assert list((artifacts.root / "images").glob("*.jpg"))
+    embedded = Path(render_download(artifacts.as_state(), "markdown_base64", allowed_root=tmp_path / "output"))
+    assert embedded.suffix == ".md"
+    assert "data:image/jpeg;base64," in embedded.read_text(encoding="utf-8")
+    assert "images/" not in embedded.read_text(encoding="utf-8")
+    assert "images/" in artifacts.markdown_path.read_text(encoding="utf-8")
     for format_name, extension in (("markdown", "md"), ("json", "json")):
         path = render_download(artifacts.as_state(), format_name, allowed_root=tmp_path / "output")
         with zipfile.ZipFile(path) as archive:
@@ -1081,11 +1087,12 @@ def test_gradio_ocr_control_visibility_reset_and_event_binding(tmp_path: Path) -
     capabilities = V1ServerCapabilities("http://127.0.0.1:1", ("flash", "standard"), ("default",), ("upload",))
     demo = build_gradio_app(Mock(), capabilities, output_root=tmp_path, enable_example=False)
     checkbox = next(block for block in demo.blocks.values() if block.__class__.__name__ == "Checkbox")
-    assert checkbox.label.key == "mineru.force_ocr" and checkbox.value is False and checkbox.visible is False
+    assert checkbox.label.key == "mineru.force_ocr" and checkbox.value is False and checkbox.interactive is False
     update = next(fn for fn in demo.fns.values() if fn.name == "update_ocr_control")
     assert len(update.inputs) == 1 and update.inputs[0].__class__.__name__ == "File"
-    for path, visible in (("first.pdf", True), ("second.PDF", True), ("photo.png", False), ("book.docx", False), (None, False)):
-        assert update.fn(path) == {"__type__": "update", "value": False, "visible": visible}
+    cases = (("first.pdf", True), ("second.PDF", True), ("photo.png", False), ("book.docx", False), (None, False))
+    for path, interactive in cases:
+        assert update.fn(path) == {"__type__": "update", "value": False, "interactive": interactive}
     convert = next(fn for fn in demo.fns.values() if fn.name == "convert_handler")
     assert convert.inputs[-1] is checkbox
     slider = next(block for block in demo.blocks.values() if "mineru-tier-slider" in (block.elem_classes or []))
@@ -1118,11 +1125,7 @@ def test_gradio_examples_render_only_with_local_files(monkeypatch: pytest.Monkey
     assert upload._id in click["outputs"]
     status = next(block for block in demo.blocks.values() if "mineru-status-panel" in (block.elem_classes or []))
     preview = next(fn for fn in demo.fns.values() if fn.name == "update_file_preview")
-    preview_change = next(
-        event
-        for event in demo.config["dependencies"]
-        if event["id"] == preview._id
-    )
+    preview_change = next(event for event in demo.config["dependencies"] if event["id"] == preview._id)
     assert status._id in preview_change["outputs"]
     preparation = next(event for event in demo.config["dependencies"] if event["id"] == preview_change["trigger_after"])
     assert (upload._id, "change") in preparation["targets"] and preparation["backend_fn"] is False
@@ -1158,6 +1161,65 @@ def test_gradio_non_pdf_ignores_hidden_force_ocr(tmp_path: Path, suffix: str) ->
     assert client.parse_file.call_args.kwargs["page_range"] == ""
 
 
+def test_gradio_workspace_layout_and_history(tmp_path: Path) -> None:
+    capabilities = V1ServerCapabilities("http://localhost:1", ("flash", "standard"), ("zip",), ("upload",))
+    demo = build_gradio_app(Mock(), capabilities, output_root=tmp_path, enable_example=False)
+
+    def component(name: str) -> Any:
+        return next(block for block in demo.blocks.values() if name in (block.elem_classes or []))
+
+    workspace = component("mineru-kit-workspace")
+    preview = component("mineru-kit-preview")
+    results = component("mineru-kit-results")
+    assert workspace.children == [preview, results]
+    assert preview.scale == results.scale
+    assert component("mineru-upload-file") in preview.children
+    assert component("mineru-history") in component("mineru-source-bar").children
+    toolbar = component("mineru-toolbar")
+    assert component("mineru-status-panel") in toolbar.children
+    assert component("mineru-pages-menu") in toolbar.children
+    assert component("mineru-convert-button") in toolbar.children
+    assert "mineru-tier-select" in component("mineru-tier-control").html_template
+    history = next(fn for fn in demo.fns.values() if fn.inputs == [component("mineru-history")])
+    assert history.fn is None and history.outputs[0].__class__.__name__ == "File"
+    restore = next(fn for fn in demo.fns.values() if "window.__mineruHistory.restore" in (fn.js or ""))
+    assert restore.outputs[:2] == [component("mineru-markdown-output"), component("mineru-structured-json")]
+
+
+@pytest.mark.parametrize("force_ocr", [False, True])
+def test_hybrid_tier_routes_through_parse_client_and_rejects_images(
+    tmp_path: Path, force_ocr: bool
+) -> None:
+    source = tmp_path / "paper.pdf"
+    source.write_bytes(_pdf_bytes(2))
+    capabilities = V1ServerCapabilities("http://localhost:1", ("standard", "hybrid"), ("zip",), ("upload",))
+    client = SimpleNamespace(
+        parse_file=AsyncMock(return_value=ParseResult(_middle_json(with_image=False))),
+    )
+    demo = build_gradio_app(
+        client, capabilities, output_root=tmp_path / "output", enable_example=False, max_pages=1
+    )
+    browser = next(fn.fn for fn in demo.fns.values() if fn.name == "convert_ui")
+
+    async def convert() -> None:
+        request = SimpleNamespace(session_hash="test-hybrid")
+        for revision, pages in enumerate(("1-2", "1"), 1):
+            ticket = json.dumps({"run_id": "a" * 31 + str(revision), "revision": revision})
+            receipt = json.loads(await browser(str(source), 1, pages, force_ocr, ticket, request))
+            if revision == 1:
+                client.parse_file.assert_not_awaited()
+                assert not receipt["outputs"][6]
+            else:
+                assert receipt["outputs"][6]
+                assert "mineru-rendered-html-frame" in receipt["outputs"][1]
+
+    asyncio.run(convert())
+    client.parse_file.assert_awaited_once()
+    assert client.parse_file.await_args.kwargs["tier"] == "hybrid"
+    assert client.parse_file.await_args.kwargs["page_range"] == "1"
+    assert client.parse_file.await_args.kwargs["ocr_mode"] == ("ocr" if force_ocr else "auto")
+
+
 def test_build_gradio_app_exposes_html_tab_and_download_menu(tmp_path: Path) -> None:
     """验证新 UI 不引入旧 backend 控件，并注册 HTML 标签和下载事件。"""
     capabilities = V1ServerCapabilities(
@@ -1183,7 +1245,16 @@ def test_build_gradio_app_exposes_html_tab_and_download_menu(tmp_path: Path) -> 
         if component.__class__.__name__ == "Button"
         and any(name.startswith("mineru-kit-download-") for name in (component.elem_classes or []))
     ]
-    assert [component.value for component in download_buttons] == ["Markdown", "JSON", "HTML", "DOCX", "LaTeX", "EPUB", "PDF"]
+    assert [component.value for component in download_buttons] == [
+        "Markdown (ZIP + images)",
+        "Markdown (Base64 images)",
+        "JSON",
+        "HTML",
+        "DOCX",
+        "LaTeX",
+        "EPUB",
+        "PDF",
+    ]
     assert not any(component.__class__.__name__ == "DownloadButton" for component in app.blocks.values())
     assert all(component.interactive is False for component in download_buttons)
     file_inputs = [
@@ -1218,9 +1289,9 @@ def test_build_gradio_app_exposes_html_tab_and_download_menu(tmp_path: Path) -> 
     ("tiers", "default_position", "default_tier", "maximum"),
     [
         (tuple(reversed(tiers)), tiers.index(default), default, max(1, len(tiers) - 1))
-        for size in range(1, 5)
+        for size in range(1, len(TIERS) + 1)
         for tiers in combinations(TIERS, size)
-        for default in [next(tier for tier in ("standard", "basic", "flash", "advanced") if tier in tiers)]
+        for default in [next(tier for tier in ("standard", "basic", "flash", "advanced", "hybrid") if tier in tiers)]
     ],
 )
 def test_gradio_tier_slider_uses_available_tiers_and_preserves_selection(
@@ -1240,7 +1311,7 @@ def test_gradio_tier_slider_uses_available_tiers_and_preserves_selection(
     assert slider.visible is False
     assert label.value == default_position
     assert f"defaultIndex: {default_position}" in label.js_on_load
-    assert label.props == {"selected_tier": default_tier, "locked": False}
+    assert label.props == {"selected_tier": default_tier, "locked": False, "image_input": False}
     assert not any(block.__class__.__name__ == "Dropdown" for block in demo.blocks.values())
     label_events = [event for event in demo.config["dependencies"] if (label._id, "input") in event["targets"]]
     assert len(label_events) == 1
@@ -1348,6 +1419,7 @@ def test_gradio_conversion_forwards_page_range_and_enables_fresh_downloads(
         ) -> ParseResult:
             """返回最小解析结果并记录页码。"""
             self.calls.append((path, tier, page_range))
+            assert path.read_bytes() == source.read_bytes()
             assert ocr_mode == ("ocr" if force_ocr else "auto")
             if status_callback is not None:
                 status_callback("Processing on server...")
@@ -1369,7 +1441,7 @@ def test_gradio_conversion_forwards_page_range_and_enables_fresh_downloads(
     updates = asyncio.run(collect_updates(convert_handler))
 
     assert len(client.calls) == 1
-    assert client.calls[0][0].read_bytes() == source.read_bytes()
+    assert Path(updates[-1][6]["prepared_source"]["source_path"]).read_bytes() == source.read_bytes()
     assert client.calls[0][1:] == (expected_tier, "1")
     assert len(updates[-1]) == 16
     assert updates[-1][7] == Path(updates[-1][6]["root"]).name
@@ -1548,8 +1620,8 @@ def test_gradio_local_queue_cancellation_releases_slot_and_keeps_sessions_isolat
             finish.set()
             final = json.loads(await third)["outputs"]
             assert "Completed (" in final[0]
-            assert final[6].startswith(sources[2].stem)
-            assert all(item["interactive"] is True for item in final[7:14])
+            assert final[6].endswith(" " + sources[2].stem)
+            assert all(item["interactive"] is True for item in final[7:15])
         finally:
             finish.set()
             await asyncio.gather(first, second, third, return_exceptions=True)

@@ -3,8 +3,7 @@
     const article = document.querySelector("article.docvortex-document");
     const headings = [...article.querySelectorAll("[data-mineru-outline-label]")];
     if (!headings.length) return;
-    const language = navigator.languages?.[0] || navigator.language || "";
-    const locale = /^zh(?:-|$)/i.test(language) ? 1 : 0;
+    const locale = 0;
     const wide = window.matchMedia("(min-width: 900px)");
     const controller = new AbortController();
     const { signal } = controller;
@@ -174,7 +173,7 @@
     window.addEventListener("resize", () => schedule(true), { signal });
     document.addEventListener("load", () => schedule(true), { capture: true, signal });
     document.addEventListener("toggle", () => schedule(true), { capture: true, signal });
-    wide.addEventListener("change", () => setOpen(wide.matches), { signal });
+    wide.addEventListener("change", () => setOpen(!panel.hidden), { signal });
     const observer = new ResizeObserver(() => schedule(true));
     observer.observe(article);
     document.fonts.ready.then(() => schedule(true));
@@ -185,5 +184,5 @@
         controller.abort();
         cancelAnimationFrame(frame);
     }, { once: true });
-    setOpen(wide.matches);
+    setOpen(false);
 }

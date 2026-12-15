@@ -103,9 +103,11 @@ def test_webui_console_script_targets_modern_command() -> None:
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        ([], {"api_server_preload_models": False, "api_server_disable_image_analysis": False}),
+        ([], {"api_server_preload_models": False, "api_server_disable_image_analysis": True}),
         (["--preload-models"], {"api_server_preload_models": True}),
         (["--api-server-preload-models"], {"api_server_preload_models": True}),
+        (["--enable-image-analysis"], {"api_server_disable_image_analysis": False}),
+        (["--api-server-enable-image-analysis"], {"api_server_disable_image_analysis": False}),
         (["--disable-image-analysis"], {"api_server_disable_image_analysis": True}),
         (["--api-server-disable-image-analysis"], {"api_server_disable_image_analysis": True}),
     ],

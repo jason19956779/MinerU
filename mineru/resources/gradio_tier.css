@@ -13,6 +13,8 @@
 }
 .mineru-tier-capsule[data-tier="advanced"] { --tier-accent: #8952d9; }
 .dark .mineru-tier-capsule[data-tier="advanced"] { --tier-accent: #b482fc; }
+.mineru-tier-capsule[data-tier="hybrid"] { --tier-accent: #8952d9; }
+.dark .mineru-tier-capsule[data-tier="hybrid"] { --tier-accent: #b482fc; }
 .mineru-tier-heading { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px; min-height: 36px; }
 .mineru-tier-label { display: flex; align-items: center; justify-self: start; gap: 6px; }
 .mineru-tier-title, .mineru-tier-current { font-size: 14px; line-height: 24px; font-weight: 500; }
@@ -35,6 +37,7 @@
 .mineru-tier-track { position: absolute; inset: 15px 0; overflow: hidden; border-radius: 99px; background: var(--tier-track); pointer-events: none; }
 .mineru-tier-fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--tier-position) * (100% - var(--tier-knob)) + var(--tier-knob) / 2); background: var(--tier-accent); transition: width 180ms cubic-bezier(.2,.85,.25,1); }
 .mineru-tier-capsule[data-tier="advanced"] .mineru-tier-fill { background: linear-gradient(105deg, #3d56d8, #9574ed 55%, #9b66e5); }
+.mineru-tier-capsule[data-tier="hybrid"] .mineru-tier-fill { background: linear-gradient(105deg, #3d56d8, #9574ed 55%, #9b66e5); }
 /* 两种动效复用最多十二个星点，按档位显隐；GPU 优先采用单向快速流动。 */
 .mineru-tier-stars { position: absolute; inset: 0; display: none; overflow: hidden; pointer-events: none; }
 .mineru-tier-capsule[data-stars="slow"] .mineru-tier-stars,

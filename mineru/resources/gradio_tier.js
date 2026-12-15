@@ -5,6 +5,7 @@
     const rail = element.querySelector(".mineru-tier-rail");
     const thumb = element.querySelector(".mineru-tier-thumb");
     const range = element.querySelector(".mineru-tier-range");
+    const select = element.querySelector(".mineru-tier-select");
     const reset = element.querySelector(".mineru-tier-reset");
     const dots = element.querySelector(".mineru-tier-dots");
     const label = element.querySelector(".mineru-tier-label");
@@ -14,7 +15,7 @@
     const fill = element.querySelector(".mineru-tier-fill");
     const starLayer = element.querySelector(".mineru-tier-stars");
     // 各档位的星点数量集中配置；Flash 的填充位于圆点下方，不显示星点。
-    const starCounts = { flash: 0, basic: 4, standard: 8, advanced: 12 };
+    const starCounts = { flash: 0, basic: 4, standard: 8, advanced: 12, hybrid: 8 };
     const stars = [...element.querySelectorAll(".mineru-tier-star")];
     let starCount = -1;
     let runtimeDevice = null;
@@ -24,7 +25,7 @@
     let locked = props.locked;
     const maximum = tiers.length - 1;
     // 词典可能晚于组件挂载；初始化完成后由应用入口统一补齐本地化。
-    const text = (key, values = {}) => window.__mineruI18n?.text(key, values) || (key === "tier" ? "解析等级" : "");
+    const text = (key, values = {}) => window.__mineruI18n?.text(key, values) || (key === "tier" ? "Parsing tier" : "");
     // 所有提交值都夹紧为当前服务实际开放的整数档位。
     const clamp = value => Math.max(0, Math.min(maximum, Math.round(value)));
     // 高频拖动只改变化的文字和属性，避免反复触发整页本地化观察器。
@@ -93,7 +94,7 @@
                 if (index < count) star.style.setProperty("--star-x", `${(index + 0.5) * 100 / count}%`);
             }
         }
-        const message = text(`runtime_device_${runtimeDevice || "unknown"}`) || "设备状态未知";
+        const message = text(`runtime_device_${runtimeDevice || "unknown"}`) || "Device status unknown";
         setText(".mineru-tier-device-tooltip", message);
         setAttribute(deviceButton, "aria-label", message);
     };
@@ -140,10 +141,22 @@
         renderDevice();
         element.querySelector(".mineru-tier-options").hidden = disabled;
         range.disabled = disabled;
+        if (select) {
+            const choices = locked ? ["flash"] : tiers.filter(name => name !== "hybrid" || !props.image_input);
+            const names = choices.map(name => name[0].toUpperCase() + name.slice(1));
+            if (select.dataset.choices !== names.join()) {
+                select.replaceChildren(...names.map((name, i) => new Option(name, String(i))));
+                select.dataset.choices = names.join();
+            }
+            select.value = locked ? "0" : String(index);
+            select.disabled = disabled;
+            setAttribute(select, "aria-label", text("tier"));
+            setAttribute(select, "title", locked ? text("tier_locked") : text(`tier_${tier}`));
+        }
         setAttribute(range, "aria-label", text("tier"));
         setAttribute(range, "aria-valuetext", text(`tier_${tier}`) || tier);
         const defaultLabel = text(`tier_compact_${tiers[defaultIndex]}`) || tiers[defaultIndex];
-        const resetLabel = text("tier_reset", { tier: defaultLabel }) || `恢复默认等级：${defaultLabel}`;
+        const resetLabel = text("tier_reset", { tier: defaultLabel }) || `Reset to default: ${defaultLabel}`;
         reset.disabled = disabled || index === defaultIndex;
         setAttribute(reset, "aria-label", resetLabel);
         setAttribute(reset, "title", locked ? text("tier_locked") : index === defaultIndex
@@ -194,6 +207,7 @@
     };
 
     // 指针坐标是拖动的唯一输入；松手时也重算一次，避免快速移动漏掉最后一帧。
+    select?.addEventListener("change", () => commit(Number(select.value)));
     const preview = event => {
         if (!drag || event.pointerId !== drag.id) return;
         render((event.clientX - drag.left - drag.offset) / drag.width * maximum);
@@ -274,7 +288,7 @@
     reset.addEventListener("click", () => {
         if (!reset.disabled) commit(defaultIndex);
     });
-    watch(["value", "selected_tier", "locked"], sync);
+    watch(["value", "selected_tier", "locked", "image_input"], sync);
     window.__mineruTier = { localize: sync };
     sync();
     // 每次页面挂载只发起一次 health 查询；迟到的响应不重绘滑块或打断当前拖动。

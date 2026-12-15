@@ -25,6 +25,7 @@ from mineru.types import TIERS
 @pytest.fixture
 def torch_environment(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """为 Torch 分支设置最小运行环境，并禁止任何 ONNX 选型或证据写入。"""
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: (Path("model.onnx"), Path("tokenizer.json")))
     monkeypatch.setattr(get_config().model, "small_backend", "torch")
     monkeypatch.setattr(get_config().model.vlm, "engine", "llama-cpp")
     monkeypatch.setattr(get_config().model.vlm, "server_url", None)
@@ -133,9 +134,22 @@ def test_torch_memory_does_not_affect_recommendation(
     torch_environment.assert_not_called()
 
 
-@pytest.mark.parametrize(("cores", "expected"), [(4, TIERS[:2]), (10, TIERS[:2]), (11, TIERS[:2]), (12, TIERS[:3])])
+@pytest.mark.parametrize(
+    ("cores", "ceiling", "expected"),
+    [
+        (4, "basic", ("flash", "basic")),
+        (10, "basic", ("flash", "basic")),
+        (11, "basic", ("flash", "basic")),
+        (12, "standard", ("flash", "basic", "standard", "hybrid")),
+    ],
+)
 def test_auto_cpu_api_defaults_and_rejects_higher_tiers(
-    torch_environment: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cores: int, expected: tuple[str, ...]
+    torch_environment: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cores: int,
+    ceiling: str,
+    expected: tuple[str, ...],
 ) -> None:
     """真实 CPU 推荐驱动文本/JSON、API 能力、默认请求以及显式请求的上下界。"""
     monkeypatch.setenv("MINERU_DEVICE_MODE", "cpu")
@@ -148,16 +162,16 @@ def test_auto_cpu_api_defaults_and_rejects_higher_tiers(
     data = json.loads(output.stdout)
     assert data["schema_version"] == 1 and data["gpu_memory"] is None
     rendered = hardware_cmd.render_detection(data)
-    assert f"推荐启动上限：{expected[-1]}" in rendered
+    assert f"推荐启动上限：{ceiling}" in rendered
     assert "5.5" not in rendered and "GPU 内存" not in rendered
     app = api_server.create_app(upload_dir=str(tmp_path))
     with TestClient(app) as client:
         assert tuple(row["id"] for row in client.get("/v1/tiers").json()["data"]) == expected
-        for options in ({}, {"tier": None}, {"tier": expected[-1]}):
+        for options in ({}, {"tier": None}, {"tier": ceiling}):
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], **options})
             assert response.status_code == 202
-            assert app.state.task_store._records[response.json()["task_id"]].options.tier == expected[-1]
-        for tier in TIERS[len(expected) :]:
+            assert app.state.task_store._records[response.json()["task_id"]].options.tier == ceiling
+        for tier in [tier for tier in TIERS if tier not in expected]:
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], "tier": tier})
             assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
             assert response.json()["error"]["param"] == "tier"
@@ -184,7 +198,9 @@ def test_remote_vlm_and_api_override_match_detect(
     monkeypatch.setattr(hardware_cmd, "_detect_data", lambda: asdict(expected))
     result = CliRunner().invoke(kit_app, ["hardware", "detect", "--json"])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["ceiling"] == api.state.server_tiers[-1]
+    detect_payload = json.loads(result.stdout)
+    assert detect_payload["ceiling"] == "advanced"
+    assert tuple(detect_payload["pdf_image_tiers"]) == api.state.server_tiers
     assert "not-for-report" not in result.stdout
     torch_environment.assert_not_called()
 

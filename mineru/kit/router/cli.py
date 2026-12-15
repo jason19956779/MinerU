@@ -32,7 +32,7 @@ def router_cmd(
     local_gpus: str = typer.Option("auto", "--local-gpus", help=t("Local workers: auto, inherit, none, or GPU CSV")),
     worker_host: str = typer.Option("127.0.0.1", "--worker-host", help=t("Host for managed api-server workers")),
     worker_tier: str = typer.Option(
-        "auto", "--worker-tier", help=t("Managed worker tier ceiling: auto, flash, basic, standard, advanced")
+        "auto", "--worker-tier", help=t("Managed worker tier ceiling: auto, flash, basic, standard, advanced, hybrid")
     ),
     worker_concurrency: int = typer.Option(1, "--worker-concurrency", help=t("Concurrency per managed worker")),
     task_timeout: int = typer.Option(

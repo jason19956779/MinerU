@@ -80,6 +80,7 @@
             window.__mineruUpload?.sync(file);
         };
         state.local = (file, id) => {
+            window.__mineruHistory?.cancel();
             // 选文件时立即建立身份，PDF 本地读取与上传并行。
             reset(null);
             window.__mineruTrace?.reset();
@@ -108,6 +109,7 @@
             return true;
         };
         state.clear = () => {
+            window.__mineruHistory?.cancel();
             // 清除同时使本地上传失效，但不重复触发控件事件。
             state.uploading = false;
             state.localSelected = false;
@@ -151,7 +153,8 @@
             if (!state.source || key(source) !== state.source) return skip();
             if (operation === "source") {
                 if (!state.result && file && key(file) === key(source)) mount(state.file || file);
-            } else if (operation === "result" && runId && state.conversion === state.sourceId) {
+            } else if (runId && ((operation === "result" && state.conversion === state.sourceId) ||
+                (operation === "restore" && !state.conversion))) {
                 state.result = runId;
                 if (file) {
                     // 结果返回不同的 PDF 表示页坐标已切换，标框须绑定新查看器。

@@ -58,13 +58,13 @@ class MinerUMetadata(BaseModel):
     """仅记录实际执行的产品档位和最终文字提取模式。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    tier: Literal["flash", "basic", "standard", "advanced"]
+    tier: Literal["flash", "basic", "standard", "advanced", "hybrid"]
     parse_mode: Literal["txt", "ocr"]
 
 
 def build_metadata(*, effort: str, parse_mode: str) -> dict[str, JsonValue]:
     """将分析结果的实际 effort 映射为产品档位，不记录请求值。"""
-    tiers = {"flash": "flash", "medium": "basic", "high": "standard", "xhigh": "advanced"}
+    tiers = {"flash": "flash", "medium": "basic", "high": "standard", "xhigh": "advanced", "hybrid": "hybrid"}
     if effort not in tiers:
         raise ValueError(f"Unsupported actual analyze effort: {effort}")
     metadata = MinerUMetadata.model_validate({"tier": tiers[effort], "parse_mode": parse_mode})

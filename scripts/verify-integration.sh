@@ -117,6 +117,8 @@ PY
 echo "=== [2/5] Run focused MinerU protocol, PDF, rendering, and Doclib unit tests ==="
 FOCUSED_TESTS=(
   "$REPO_ROOT_NAT/tests/unittest/test_docvortex_import_boundary.py"
+  "$REPO_ROOT_NAT/tests/unittest/test_production_hybrid_backend.py"
+  "$REPO_ROOT_NAT/tests/unittest/test_kit_gradio_archive.py"
   "$REPO_ROOT_NAT/tests/unittest/test_docvortex_protocol.py"
   "$REPO_ROOT_NAT/tests/unittest/test_docvortex_routing.py"
   "$REPO_ROOT_NAT/tests/unittest/test_pdf_adjacent_captions.py"

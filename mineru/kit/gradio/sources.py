@@ -43,18 +43,23 @@ class PreparedSource:
         return {key: str(value) if value is not None else "" for key, value in asdict(self).items()}
 
     @classmethod
-    def from_state(cls, value: dict[str, Any], *, source_root: Path) -> PreparedSource:
+    def from_state(cls, value: dict[str, Any], *, source_root: Path, run_root: Path | None = None) -> PreparedSource:
         """限定准备目录身份及其所有派生文件，原始上传路径只作为身份使用。"""
         source_id = value["source_id"]
         if not isinstance(source_id, str) or uuid.UUID(source_id).hex != source_id:
             raise ValueError("Invalid prepared source identity")
         root = Path(value["root"]).resolve()
-        if root != source_root.resolve() / source_id:
+        expected = source_root.resolve() if run_root else source_root.resolve() / source_id
+        if root != expected:
             raise ValueError("Prepared source escapes source root")
         paths = {key: Path(value[key]).resolve() for key in ("source_path", "parse_path")}
         preview = Path(value["preview_pdf_path"]).resolve() if value["preview_pdf_path"] else None
-        for path in (*paths.values(), *([preview] if preview else [])):
-            if not path.is_relative_to(root):
+        if paths["source_path"].parent != root:
+            raise ValueError("Prepared file escapes source directory")
+        for path in (paths["parse_path"], preview):
+            if path is None or (run_root and path == run_root / "paginated.pdf"):
+                continue
+            if path.parent != root:
                 raise ValueError("Prepared file escapes source directory")
         count = value.get("output_page_count")
         if count is None or count == "":
@@ -80,7 +85,7 @@ def prepare_source(path: Path, *, source_id: str, output_root: Path) -> Prepared
     if uuid.UUID(source_id).hex != source_id:
         raise ValueError("Invalid prepared source identity")
     path = path.resolve()
-    root = output_root.resolve() / "gradio" / "sources" / source_id
+    root = output_root.resolve() / source_id
     root.mkdir(parents=True, exist_ok=False)
     try:
         source = root / path.name
@@ -115,7 +120,6 @@ class _SourceLease:
     original_path: Path
     task: asyncio.Task[PreparedSource]
     users: int = 0
-    retained: bool = False
     retired: bool = False
 
 
@@ -187,9 +191,8 @@ class SessionSources:
             await self.release(lease)
             raise
 
-    async def release(self, lease: _SourceLease, *, retain: bool = False) -> None:
-        """成功结果保留其文件引用；最后一个使用者退出后才清理过期输入。"""
-        lease.retained |= retain
+    async def release(self, lease: _SourceLease) -> None:
+        """Remove expired previews after the last user releases them. Scans have their own archived copy."""
         lease.users -= 1
         await self._cleanup(lease)
 
@@ -212,13 +215,13 @@ class SessionSources:
 
     async def _cleanup(self, lease: _SourceLease) -> None:
         """等待同步准备真正结束后回收未引用目录，失败任务已自行清理。"""
-        if not lease.retired or lease.retained or lease.users:
+        if not lease.retired or lease.users:
             return
         try:
             source = await await_task_completion(lease.task)
         except (Exception, asyncio.CancelledError):
             return
-        if not lease.users and not lease.retained:
+        if not lease.users:
             await asyncio.to_thread(shutil.rmtree, source.root, True)
 
 

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
 
 
-_SUPPORTED_PDF_EFFORTS = {"flash", "medium", "high", "xhigh"}
+_SUPPORTED_PDF_EFFORTS = {"flash", "medium", "high", "xhigh", "hybrid"}
 
 
 @dataclass
@@ -54,6 +54,10 @@ def _prepare_analysis(
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     if effort not in _SUPPORTED_PDF_EFFORTS:
         raise ValueError(f"Unsupported analyze effort: {effort}")
+    if effort == "hybrid":
+        from ....model.registry import require_sat_files
+
+        require_sat_files()
     state.document = PDFDocument(file_bytes)
     if parse_mode == "auto":
         parse_mode = state.document.classify()
@@ -66,7 +70,7 @@ def _prepare_analysis(
 
         state.hybrid_model = HybridLocalModelContextSingleton().get_model()
         acquire_document(state.hybrid_model.device)
-        if effort in {"high", "xhigh"}:
+        if effort in {"high", "xhigh", "hybrid"}:
             state.predictor, _backend = get_vlm_predictor(vlm_config)
 
 
@@ -87,7 +91,7 @@ def analyze_pdf(
     file_bytes: bytes,
     effort: AnalyzeEffort = "high",
     parse_mode: ParseMode = "auto",
-    image_analysis: bool = True,
+    image_analysis: bool = False,
     vlm_config: VlmConfig | None = None,
 ) -> AnalysisResult:
     """使用共享资源生命周期与同步窗口编排生产 PDF 模型结果。"""
@@ -97,16 +101,29 @@ def analyze_pdf(
             with stage_timer("pdf.prepare"):
                 _prepare_analysis(state, file_bytes, effort, parse_mode, vlm_config)
             infer_started_at = time.perf_counter()
-            model_list = process_pdf_windows(
-                file_bytes,
-                state.document,
-                effort=effort,
-                parse_mode=state.parse_mode,
-                image_analysis=image_analysis,
-                flash_txt_mode=state.flash_txt_mode,
-                hybrid_model=state.hybrid_model,
-                vlm_predictor=state.predictor,
-            )
+            if effort == "hybrid":
+                from .hybrid_candidate import process_hybrid_pdf_pages
+
+                assert state.document is not None and state.hybrid_model is not None and state.predictor is not None
+                model_list = process_hybrid_pdf_pages(
+                    file_bytes,
+                    state.document,
+                    parse_mode=state.parse_mode,
+                    image_analysis=image_analysis,
+                    hybrid_model=state.hybrid_model,
+                    vlm_predictor=state.predictor,
+                )
+            else:
+                model_list = process_pdf_windows(
+                    file_bytes,
+                    state.document,
+                    effort=effort,
+                    parse_mode=state.parse_mode,
+                    image_analysis=image_analysis,
+                    flash_txt_mode=state.flash_txt_mode,
+                    hybrid_model=state.hybrid_model,
+                    vlm_predictor=state.predictor,
+                )
             result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at)
         finally:
             with stage_timer("pdf.cleanup"):
@@ -118,7 +135,7 @@ async def aio_analyze_pdf(
     file_bytes: bytes,
     effort: AnalyzeEffort = "high",
     parse_mode: ParseMode = "auto",
-    image_analysis: bool = True,
+    image_analysis: bool = False,
     vlm_config: VlmConfig | None = None,
 ) -> AnalysisResult:
     """原生异步调度 VLM；同步准备、回填与清理使用取消安全的线程边界。"""
@@ -129,15 +146,28 @@ async def aio_analyze_pdf(
             if state.document is None or state.hybrid_model is None or state.predictor is None:
                 raise ValueError("Native async PDF analysis requires a high/xhigh VLM pipeline")
             infer_started_at = time.perf_counter()
-            model_list = await aio_process_pdf_windows(
-                file_bytes,
-                state.document,
-                effort=effort,
-                parse_mode=state.parse_mode,
-                image_analysis=image_analysis,
-                hybrid_model=state.hybrid_model,
-                vlm_predictor=state.predictor,
-            )
+            if effort == "hybrid":
+                from .hybrid_candidate import process_hybrid_pdf_pages
+
+                model_list = await run_sync(
+                    process_hybrid_pdf_pages,
+                    file_bytes,
+                    state.document,
+                    parse_mode=state.parse_mode,
+                    image_analysis=image_analysis,
+                    hybrid_model=state.hybrid_model,
+                    vlm_predictor=state.predictor,
+                )
+            else:
+                model_list = await aio_process_pdf_windows(
+                    file_bytes,
+                    state.document,
+                    effort=effort,
+                    parse_mode=state.parse_mode,
+                    image_analysis=image_analysis,
+                    hybrid_model=state.hybrid_model,
+                    vlm_predictor=state.predictor,
+                )
             result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at)
         finally:
             await run_sync(_close_analysis, state)
@@ -161,7 +191,12 @@ def _build_pdf_analysis_result(
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry)
+    page_containers: dict[int, list[list[float]]] | None = None
+    if effort == "hybrid" and state.parse_mode == "txt":
+        from docvortex.postprocess.hybrid import extract_shaded_container_rects
+
+        page_containers = extract_shaded_container_rects(state.document, range(len(model_list)))
+    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_containers)
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

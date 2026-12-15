@@ -69,7 +69,7 @@ def webui_cmd(
     server_port: int | None = typer.Option(
         None, "--server-port", help=t("Web UI bind port; omitted: auto-select from 7860 or GRADIO_SERVER_PORT")
     ),
-    output_dir: str = typer.Option("./output", "--output-dir", help=t("Directory for Web UI artifacts")),
+    output_dir: str = typer.Option("./gradio_output", "--output-dir", help=t("Directory for Web UI artifacts")),
     max_pages: int | None = typer.Option(
         None, "--max-pages", help=t("Maximum pages per PDF or paginated image conversion; omitted: unlimited")
     ),
@@ -82,7 +82,7 @@ def webui_cmd(
     tier: str = typer.Option(
         "auto",
         "--tier",
-        help=t("Managed API server tier ceiling: auto, flash, basic, standard, advanced; ignored with --api-url"),
+        help=t("Managed API server tier ceiling: auto, flash, basic, standard, advanced, hybrid; ignored with --api-url"),
     ),
     api_server_concurrency: int | None = typer.Option(
         None, "--concurrency", "--api-server-concurrency", min=1,
@@ -90,10 +90,10 @@ def webui_cmd(
                "with --api-url the default is no local limit."),
     ),
     api_server_disable_image_analysis: bool = typer.Option(
-        False,
-        "--api-server-disable-image-analysis",
-        "--disable-image-analysis",
-        help=t("Disable managed server image analysis"),
+        True,
+        "--api-server-disable-image-analysis/--api-server-enable-image-analysis",
+        "--disable-image-analysis/--enable-image-analysis",
+        help=t("Preserve figures without generated interpretation in local scans"),
     ),
     api_server_preload_models: bool = typer.Option(
         False, "--api-server-preload-models", "--preload-models", help=t("Preload managed server models")

@@ -1621,7 +1621,7 @@ async def submit_execution(
                 503,
                 code="quality_tier_unavailable",
                 message=(
-                    "No basic, standard, or advanced tier available in this server. "
+                    "No basic, standard, advanced, or hybrid tier available in this server. "
                     "Pass tier='flash' explicitly for flash parsing."
                 ),
             )
@@ -1738,6 +1738,14 @@ def _tiers_for_server_tier(tier: Tier) -> list[TierInfoData]:
             {
                 "id": "advanced",
                 "description": "Advanced parsing for difficult documents.",
+                "current_model": _VIRTUAL_MODEL_ID,
+            },
+        ]
+    if tier == "hybrid":
+        return [
+            {
+                "id": "hybrid",
+                "description": "Hybrid parsing with layout rescue and SaT paragraph linking.",
                 "current_model": _VIRTUAL_MODEL_ID,
             },
         ]
@@ -1908,7 +1916,7 @@ def create_app(
     max_url_bytes: int = _MAX_URL_BYTES_DEFAULT,
     allow_http_source: bool = False,
     api_key: str | None = None,
-    image_analysis: bool = True,
+    image_analysis: bool = False,
     preload_models: bool = False,
     vlm_config: VlmConfig | None = None,
     retention_seconds: int | None = None,
@@ -1940,7 +1948,7 @@ def create_app(
         Optional API key.  When set, clients must pass ``Authorization: Bearer <key>``
         to access list endpoints and advanced output formats.
     image_analysis:
-        Whether image analysis is enabled for Hybrid backends.
+        Opt in to generated descriptions and chart data for Advanced scans.
     preload_models:
         Initialize the VLM client and local Hybrid models at startup. Ignored for Flash.
     vlm_config:
@@ -1955,6 +1963,13 @@ def create_app(
     upload_dir = upload_dir or ""
     vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
     server_tiers = resolve_server_tiers(tiers, vlm_config=vlm_config)
+    if "hybrid" in server_tiers:
+        from ..model.registry import require_sat_files
+
+        try:
+            require_sat_files()
+        except FileNotFoundError as exc:
+            raise ParseServerStartupError(str(exc)) from exc
     model_tier = model_tier_for_server_tiers(server_tiers)
     tier_runtime_options = _runtime_options_for_server_tiers(server_tiers)
     default_tier = select_default_task_tier(server_tiers)
@@ -2239,7 +2254,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     "--tier",
     default="auto",
     type=str,
-    help="PDF/image tier ceiling: flash, basic, standard, advanced, or auto (default). Native documents always use Flash.",
+    help="PDF/image tier ceiling: flash, basic, standard, advanced, hybrid, or auto (default). Native documents always use Flash.",
 )
 @click.option(
     "--concurrency",
@@ -2267,9 +2282,9 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     help="Allow url sources to use plain HTTP. HTTPS is always allowed.",
 )
 @click.option(
-    "--disable-image-analysis",
-    is_flag=True,
-    help="Disable image analysis for Hybrid backends.",
+    "--disable-image-analysis/--enable-image-analysis",
+    default=True,
+    help="Preserve figures without generated descriptions or chart data by default.",
 )
 @click.option(
     "--preload-models",

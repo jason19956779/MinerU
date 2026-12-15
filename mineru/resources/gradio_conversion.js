@@ -60,11 +60,11 @@
     }
     if (action === "result") {
         const receipt = parse(args[0]);
-        // 返回 15 个可见/文件输出和 Timer；服务端的 artifact State 不经过浏览器写入。
+        // 返回 16 个可见/文件输出和 Timer；服务端的 artifact State 不经过浏览器写入。
         if (!receipt || !state.runId || receipt.run_id !== state.runId || state.applied
-            || !Array.isArray(receipt.outputs) || receipt.outputs.length !== 15
+            || !Array.isArray(receipt.outputs) || receipt.outputs.length !== 16
             || !Number.isInteger(receipt.sequence) || receipt.sequence < state.sequence) {
-            return Array.from({ length: 16 }, skip);
+            return Array.from({ length: 17 }, skip);
         }
         state.sequence = receipt.sequence;
         state.terminal = true;

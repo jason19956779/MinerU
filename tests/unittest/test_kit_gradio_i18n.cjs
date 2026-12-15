@@ -12,8 +12,17 @@ for (const [languages, language, expected] of [
     const context = vm.createContext({ navigator: { languages, language }, window: {} });
     const i18n = vm.runInContext(resource("gradio_i18n.js"), context)(messages);
     context.window.__mineruI18n = i18n;
-    assert.equal(i18n.resolveLocale(), expected);
-    assert.equal(i18n.text("force_ocr_info"), messages.force_ocr_info[expected === "zh" ? 1 : 0]);
+    assert.equal(i18n.text("force_ocr_info"), messages.force_ocr_info[0]);
+    const label = popup => ({
+        closest: selector => popup && selector === ".mineru-about-content",
+        hasAttribute: () => false,
+        getAttribute: name => name === "data-mineru-i18n-key" ? "docs" : null,
+    });
+    const controls = [label(false), label(true)];
+    context.document = {};
+    i18n.localize({ querySelectorAll: selector => selector === "[data-mineru-i18n-key]" ? controls : [] });
+    assert.equal(controls[0].textContent, "Docs");
+    assert.equal(controls[1].textContent, messages.docs[expected === "zh" ? 1 : 0]);
     assert.ok(i18n.text("failed", { error: "$& 文件.pdf" }).includes("$& 文件.pdf"));
     const range = vm.runInContext(resource("gradio_page_range.js")
         .replace("__MINERU_PAGE_RANGE_MODEL__", resource("gradio_page_range_model.js")), context);
@@ -28,9 +37,7 @@ for (const [languages, language, expected] of [
     assert.ok(!out[1].includes(i18n.text("start_page")));
     assert.ok(!out[1].includes(i18n.text("end_page")));
     for (const [position, tier] of ["flash", "basic", "standard", "advanced"].entries()) {
-        const labels = expected === "zh"
-            ? ["flash · 极速", "basic · 中", "standard · 高", "advanced · 极高"]
-            : ["flash", "basic · medium", "standard · high", "advanced · xhigh"];
+        const labels = ["flash", "basic · medium", "standard · high", "advanced · xhigh"];
         const result = range(["flash", "basic", "standard", "advanced"], ["csv"], ["png"], null, null, position,
             "{}", "{}", "{}", JSON.stringify({ tier, locked: false }), "");
         assert.equal(result[7].props.selected_tier, tier);
@@ -45,6 +52,6 @@ for (const [languages, language, expected] of [
         JSON.stringify({ request: token, error: '<script>external error</script>' }), "run");
     assert.ok(failure.includes("&lt;script&gt;external error&lt;/script&gt;"));
     assert.ok(!failure.includes("<script>"));
-    assert.ok(failure.includes(expected === "zh" ? "下载失败" : "download failed"));
+    assert.ok(failure.includes("download failed"));
     assert.equal(download("reset", formats)[4].value, "HTML");
 }

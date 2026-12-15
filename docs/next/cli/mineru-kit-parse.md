@@ -136,7 +136,7 @@ remote 模式通过以下参数进入：
 
 1. `--remote` 与 `--remote-url` 互斥
 2. remote 模式允许传 `--tier`
-3. remote 模式未传 `--tier` 时，PDF/image 使用目标服务的默认选择策略，按 `standard` → `basic` → `flash` → `advanced` 选择，仅开放 Advanced 时才自动选择它
+3. remote 模式未传 `--tier` 时，PDF/image 使用目标服务的默认选择策略，按 `standard` → `basic` → `flash` → `advanced` → `hybrid` 选择，仅开放 Advanced 时才自动选择它
 4. remote 模式传了 `--tier` 时：
    - 服务提供该 tier，则按该 tier 解析
    - 服务不提供该 tier，则报错
@@ -147,7 +147,7 @@ remote 模式通过以下参数进入：
 | 分组 | 示例 |
 |------|------|
 | 文档参数 | pages、ocr-mode |
-| local 模式 | tier、disable-image-analysis |
+| local 模式 | tier、disable-image-analysis（默认）、enable-image-analysis（可选） |
 | remote 模式 | remote、remote-url、api-key |
 | 输出控制 | format、output |
 
@@ -164,3 +164,9 @@ local 模式的 `ocr-mode`、`disable-image-analysis` 与 `mineru-kit api-server
 - 引擎失效、依赖或连接/认证故障、输出写入故障及无法分类的异常：停止后续工作，不把未知异常当成可跳过输入。
 
 结果摘要报告成功、跳过、失败、未处理数量。至少一个成功且没有失败或全局中止时退出 `0`；有失败、中止或没有成功文档时退出 `1`。已完成产物保留。输出映射和同名冲突在执行前确定，不随最终成功数量变化。
+
+## Hybrid PDF scans
+
+Choose `hybrid` for academic PDF layout reconstruction and SaT paragraph linking. Standard remains the default on a Standard-capable server. Hybrid requires the Standard models and two verified local files. Run `mineru-kit models download --tier hybrid --source huggingface` during setup and check with `mineru-kit models verify --tier hybrid`. The paragraph resolver runs locally and never downloads files during a scan. Use Standard for standalone images.
+
+Hybrid returns a compact `pipeline.json` in the default task ZIP. Gradio archives the same information in `metadata.json` under `pipeline`. It includes the selected settings, model revisions and SHA-256 values, link counts and parser duration. Middle JSON retains its existing schema.

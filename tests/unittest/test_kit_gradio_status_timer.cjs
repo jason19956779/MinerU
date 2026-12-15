@@ -74,13 +74,13 @@ assert.equal(stopped, 0);
 context.navigator.languages = ["zh-CN"];
 now = 125;
 tick();
-assert.equal(remounted.textContent, "服务端解析中（0.13 秒）");
+assert.equal(remounted.textContent, "Processing on server (0.13s)");
 // 原有本地化扫描不得覆盖浏览器实时数字。
 const root = {
     querySelectorAll(selector) { return selector === "[data-mineru-i18n-key]" ? [remounted] : []; },
 };
 i18n.localize(root);
-assert.equal(remounted.textContent, "服务端解析中（0.13 秒）");
+assert.equal(remounted.textContent, "Processing on server (0.13s)");
 
 currentStatus = null;
 timer.sync();
@@ -91,10 +91,10 @@ assert.equal(remounted.hasAttribute("data-mineru-local-timer"), false);
 const second = makeSpan();
 currentStatus = makeStatus("200.000000000", 0.01, second);
 timer.sync();
-assert.equal(second.textContent, "服务端解析中（0.00 秒）");
+assert.equal(second.textContent, "Processing on server (0.00s)");
 now = 1050;
 tick();
-assert.equal(second.textContent, "服务端解析中（0.93 秒）");
+assert.equal(second.textContent, "Processing on server (0.93s)");
 currentStatus = null;
 timer.sync();
 assert.equal(stopped, 2);
@@ -105,31 +105,31 @@ now = 1100;
 currentStatus = makeStatus(null, null, queued, "queued_on_server");
 timer.sync();
 assert.equal(intervalMs, 1000);
-assert.equal(queued.textContent, "服务端排队中.");
+assert.equal(queued.textContent, "Queued on server.");
 now = 2100;
 tick();
-assert.equal(queued.textContent, "服务端排队中..");
+assert.equal(queued.textContent, "Queued on server..");
 now = 10100;
 tick();
-assert.equal(queued.textContent, `服务端排队中${".".repeat(10)}`);
+assert.equal(queued.textContent, `Queued on server${".".repeat(10)}`);
 now = 11100;
 tick();
-assert.equal(queued.textContent, "服务端排队中.");
+assert.equal(queued.textContent, "Queued on server.");
 i18n.localize({ querySelectorAll(selector) { return selector === "[data-mineru-i18n-key]" ? [queued] : []; } });
-assert.equal(queued.textContent, "服务端排队中.");
+assert.equal(queued.textContent, "Queued on server.");
 // 排队节点复用时同样需要恢复标记，否则本地化会吞掉圆点。
 queued.removeAttribute("data-mineru-local-animation");
 queued.setAttribute("data-mineru-i18n-zh", "服务端排队中");
 timer.sync();
 i18n.localize({ querySelectorAll: (selector) => selector === "[data-mineru-i18n-key]" ? [queued] : [] });
 assert.equal(queued.hasAttribute("data-mineru-local-animation"), true);
-assert.equal(queued.textContent, "服务端排队中.");
+assert.equal(queued.textContent, "Queued on server.");
 const remountedQueue = makeSpan();
 queued.isConnected = false;
 currentStatus = makeStatus(null, null, remountedQueue, "queued_on_server");
 now = 12100;
 tick();
-assert.equal(remountedQueue.textContent, "服务端排队中..");
+assert.equal(remountedQueue.textContent, "Queued on server..");
 assert.equal(stopped, 2);
 assert.equal(queued.hasAttribute("data-mineru-local-animation"), false);
 
@@ -137,7 +137,7 @@ const localQueue = makeSpan();
 currentStatus = makeStatus(null, null, localQueue, "queued_locally");
 now = 12300;
 timer.sync();
-assert.equal(localQueue.textContent, "本地排队中.");
+assert.equal(localQueue.textContent, "Queued locally.");
 assert.equal(stopped, 3);
 
 // 进入解析时停止排队动画并切换到 10 毫秒计时；离开后两种定时器都停止。
@@ -146,7 +146,7 @@ currentStatus = makeStatus("400.000000000", 0.04, afterQueue);
 now = 12400;
 timer.sync();
 assert.equal(intervalMs, 10);
-assert.equal(afterQueue.textContent, "服务端解析中（0.00 秒）");
+assert.equal(afterQueue.textContent, "Processing on server (0.00s)");
 assert.equal(localQueue.hasAttribute("data-mineru-local-animation"), false);
 currentStatus = null;
 timer.sync();
@@ -188,8 +188,8 @@ timer.sync();
 assert.ok(tick);
 timer.showPreparing();
 assert.equal(tick, null);
-assert.equal(titleSpan.textContent, "最新状态");
-assert.equal(preparingSpan.textContent, "正在准备请求…");
+assert.equal(titleSpan.textContent, "Latest status");
+assert.equal(preparingSpan.textContent, "Preparing request...");
 assert.equal(preparingSpan.getAttribute("data-mineru-i18n-key"), "preparing_request");
 assert.equal(latestAttributes.size, 0);
 assert.ok(steps[0].values.has("is-active"));
@@ -205,7 +205,7 @@ timer.sync();
 now = 21000;
 currentStatus = makeStatus("stable", 99, makeSpan());
 timer.sync();
-assert.equal(currentStatus.querySelector().textContent, "服务端解析中（1.00 秒）");
+assert.equal(currentStatus.querySelector().textContent, "Processing on server (1.00s)");
 
 // Gradio 复用节点并清除自定义属性后，心跳必须恢复本地所有权，防止本地化覆盖小数。
 const patchedSpan = currentStatus.querySelector();
@@ -222,7 +222,7 @@ for (let heartbeat = 2; heartbeat <= 5; heartbeat += 1) {
         now = 20000 + heartbeat * 1000 + fraction * 10;
         tick();
         i18n.localize({ querySelectorAll: (selector) => selector === "[data-mineru-i18n-key]" ? [patchedSpan] : [] });
-        assert.equal(patchedSpan.textContent, `服务端解析中（${heartbeat}.${String(fraction).padStart(2, "0")} 秒）`);
+        assert.equal(patchedSpan.textContent, `Processing on server (${heartbeat}.${String(fraction).padStart(2, "0")}s)`);
     }
 }
 
@@ -232,7 +232,7 @@ const oldGet = freshStatus.getAttribute;
 freshStatus.getAttribute = (name) => name === "data-mineru-run-id" ? "new-run" : oldGet(name);
 currentStatus = freshStatus;
 timer.sync();
-assert.equal(currentStatus.querySelector().textContent, "服务端解析中（0.00 秒）");
+assert.equal(currentStatus.querySelector().textContent, "Processing on server (0.00s)");
 
 // 页面本地化会产生 DOM 写入；同帧外部重绘只刷新一次，自身写入不得反馈成无限循环。
 let observer = null;

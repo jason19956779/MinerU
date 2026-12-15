@@ -91,7 +91,7 @@ def _format_repo_status(repo: ModelRepo) -> str:
 )
 def download_cmd(
     repo: str | None = typer.Argument(None, help=t("Model repo: MinerU-4_models_torch, MinerU-4_models_onnx, or a VLM repo")),
-    tier: str | None = typer.Option(None, "--tier", help=t("Model tier to prepare: basic or standard")),
+    tier: str | None = typer.Option(None, "--tier", help=t("Model tier to prepare: basic, standard or hybrid")),
     small_backend: str | None = typer.Option(
         None,
         "--small-backend",
@@ -169,7 +169,7 @@ def show_cmd(
         print_info(f"  {_format_repo_status(repo)}")
 
     print_info(t("Model tiers:"))
-    for tier in DEPLOYMENT_TIERS:
+    for tier in (*DEPLOYMENT_TIERS, "hybrid"):
         repos = model_repos_for_tier(tier, small_backend=effective_small_backend, vlm_engine=vlm_engine)
         names = ", ".join(repo.name for repo in repos) or t("(none)")
         print_info(f"  {tier}: {names}")
@@ -180,7 +180,7 @@ def show_cmd(
 )
 def verify_cmd(
     repo: str | None = typer.Argument(None, help=t("Optional model repo name")),
-    tier: str | None = typer.Option(None, "--tier", help=t("Optional model tier: basic or standard")),
+    tier: str | None = typer.Option(None, "--tier", help=t("Optional model tier: basic, standard or hybrid")),
     small_backend: str | None = typer.Option(
         None,
         "--small-backend",

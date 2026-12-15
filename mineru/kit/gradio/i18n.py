@@ -51,6 +51,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "tier_basic": ("basic (medium)", "basic（中）"),
     "tier_standard": ("standard (high)", "standard（高）"),
     "tier_advanced": ("advanced (xhigh)", "advanced（极高）"),
+    "tier_hybrid": ("hybrid", "hybrid（混合）"),
+    "tier_compact_hybrid": ("hybrid", "hybrid · 混合"),
     "tier_compact_flash": ("flash", "flash · 极速"),
     "tier_compact_basic": ("basic · medium", "basic · 中"),
     "tier_compact_standard": ("standard · high", "standard · 高"),
@@ -92,6 +94,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
     ),
     "convert": ("Convert", "转换"),
     "clear": ("Clear", "清除"),
+    "history": ("History", "历史记录"),
+    "history_empty": ("No completed files in this tab yet.", "此标签页尚无已处理的文件。"),
+    "history_hint": ("Recent scans in this tab.", "本标签页的最近文件。重新转换即可下载。"),
+    "history_forget": ("Forget history", "清空历史记录"),
+    "result_hint": ("Your parsed document will appear here", "解析结果将显示在这里"),
+    "drop_title": ("Drop a file here", "将文件拖放到此处"),
+    "drop_hint": ("or paste from your clipboard", "或从剪贴板粘贴"),
+    "choose_file": ("Choose file", "选择文件"),
     "preview": ("Document preview", "文档预览"),
     "pdf_loading": ("Loading PDF…", "正在加载 PDF…"),
     "pdf_previous": ("Previous page", "上一页"),
@@ -189,10 +199,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
 
 
 def translations() -> dict[str, dict[str, str]]:
-    """为原生组件提供命名空间词典，中文地区统一使用简体中文。"""
+    """Keep native controls in English even when Gradio selects a Chinese locale."""
     english = {f"mineru.{key}": pair[0] for key, pair in MESSAGES.items()}
-    chinese = {f"mineru.{key}": pair[1] for key, pair in MESSAGES.items()}
-    return {"en": english, "zh": chinese, "zh-CN": chinese, "zh-TW": chinese}
+    return {locale: english.copy() for locale in ("en", "zh", "zh-CN", "zh-TW")}
 
 
 def localized_text(key: str, **values: object) -> str:
@@ -206,7 +215,7 @@ def _localized_span(key: str, english: str, chinese: str) -> str:
     return (
         f'<span data-mineru-i18n-key="{html.escape(key, quote=True)}"'
         f' data-mineru-i18n-en="{html.escape(english, quote=True)}"'
-        f' data-mineru-i18n-zh="{html.escape(chinese, quote=True)}">{html.escape(chinese)}</span>'
+        f' data-mineru-i18n-zh="{html.escape(chinese, quote=True)}">{html.escape(english)}</span>'
     )
 
 

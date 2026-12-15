@@ -200,7 +200,7 @@ class RouterSettings:
     admin_api_key: str | None = field(default=None, repr=False)
     task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS
     worker_startup_timeout_seconds: float = DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS
-    disable_image_analysis: bool = False
+    disable_image_analysis: bool = True
     managed_webui: bool = False
     worker_api_key: str | None = field(default=None, repr=False)
 
@@ -241,7 +241,7 @@ class RouterSettings:
             admin_api_key=os.getenv("MINERU_ROUTER_ADMIN_API_KEY"),
             task_timeout_seconds=float(os.getenv("MINERU_ROUTER_TASK_TIMEOUT_SECONDS", "3600")),
             worker_startup_timeout_seconds=float(os.getenv("MINERU_ROUTER_WORKER_STARTUP_TIMEOUT_SECONDS", "300")),
-            disable_image_analysis=os.getenv("MINERU_ROUTER_DISABLE_IMAGE_ANALYSIS") == "1",
+            disable_image_analysis=os.getenv("MINERU_ROUTER_DISABLE_IMAGE_ANALYSIS") != "0",
             managed_webui=os.getenv("MINERU_ROUTER_MANAGED_WEBUI") == "1",
             worker_api_key=os.getenv("MINERU_ROUTER_WORKER_API_KEY") or None,
         )
@@ -305,7 +305,7 @@ class ManagedLocalWorker:
             "--log-level",
             "warning",
             *(["--preload-models"] if self.settings.preload_models else []),
-            *(["--disable-image-analysis"] if self.settings.disable_image_analysis else []),
+            "--disable-image-analysis" if self.settings.disable_image_analysis else "--enable-image-analysis",
             *(["--api-key", self.settings.worker_api_key] if self.settings.worker_api_key else []),
         ]
 

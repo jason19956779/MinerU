@@ -424,7 +424,7 @@ class ModelSingleton:
                 max_retries=max_retries,
                 retry_backoff_factor=retry_backoff_factor,
                 enable_table_formula_eq_wrap=True,
-                image_analysis=True,
+                image_analysis=False,
                 enable_cross_page_table_merge=False,
             )
         except BaseException as initialization_error:
@@ -524,7 +524,12 @@ async def _get_model_async(
 
 def shutdown_cached_models() -> None:
     """进程结束时关闭包含独立解析固定租约在内的全部 VLM 运行时。"""
-    ModelSingleton().shutdown()
+    from ...backend.postprocess.paragraph_continuation import shutdown_sat_onnx_resolver
+
+    try:
+        ModelSingleton().shutdown()
+    finally:
+        shutdown_sat_onnx_resolver()
 
 
 __all__ = ["ModelSingleton", "shutdown_cached_models"]

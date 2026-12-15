@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
@@ -25,6 +26,7 @@ from ...filetypes import (
 from ...parser.base import ParseResult
 from ...types import Tier
 from ...utils.atomic_file import atomic_output_path
+from .archive import finalize_scan
 from .artifacts import RunArtifacts, render_html_preview
 from .conversion import (
     ConversionCancelled,
@@ -89,14 +91,16 @@ class ConversionService:
         document_io: GradioDocumentIO | None = None,
     ) -> None:
         """显式接收解析能力、产物目录、页数限制和共享执行槽。"""
+        from gradio.utils import get_upload_folder
+
         validate_max_pages(max_pages)
         self.client = client
-        self.tier_choices = tuple(tier_choices)
+        self.tier_choices: tuple[Tier, ...] = tuple(tier_choices)
         self.output_root = output_root
         self.max_pages = max_pages
         self.slot = slot
         self.document_io = document_io if document_io is not None else LocalGradioDocumentIO()
-        self.sources = SessionSources(self.document_io, output_root)
+        self.sources = SessionSources(self.document_io, Path(get_upload_folder()) / "mineru-previews" / uuid.uuid4().hex)
 
     async def execute(
         self,
@@ -155,6 +159,8 @@ class ConversionService:
             if isinstance(position, bool) or position not in range(len(self.tier_choices)):
                 raise ValueError("Invalid tier slider position")
             selected_tier = self.tier_choices[int(position)]
+            if selected_tier == "hybrid" and suffix not in PDF_EXTENSIONS:
+                raise ValueError("Hybrid requires a PDF. Select another scan level for images.")
         return _ValidatedInput(source_path, suffix, selected_tier)
 
     async def _convert(
@@ -172,13 +178,10 @@ class ConversionService:
         prepared, lease = await self.sources.acquire(
             inputs.session_id or run.run_id, validated.source_path, source_id=inputs.source_id
         )
-        retained = False
         try:
-            output = await self._convert_ready(run, inputs, validated, emit, public_base_url=public_base_url, prepared=prepared)
-            retained = not run.cancelled
-            return output
+            return await self._convert_ready(run, inputs, validated, emit, public_base_url=public_base_url, prepared=prepared)
         finally:
-            await self.sources.release(lease, retain=retained)
+            await self.sources.release(lease)
 
     async def _convert_ready(
         self,
@@ -203,7 +206,7 @@ class ConversionService:
                     count = metadata["page_count"]
                     if count < 1 or metadata["error"]:
                         raise InvalidRequestError(
-                            "page_range_invalid", metadata["error"] or "无法读取图片拆页后的页数。", "page_range"
+                            "page_range_invalid", metadata["error"] or "Cannot read the split image page count.", "page_range"
                         )
                     prepared = replace(prepared, output_page_count=count)
                 single_page_image = prepared.output_page_count == 1
@@ -219,7 +222,11 @@ class ConversionService:
                 ocr_mode="ocr" if validated.suffix in PDF_EXTENSIONS and inputs.force_ocr else "auto",
                 status_callback=emit,
             )
-            if prepared and validated.suffix in PDF_EXTENSIONS and prepared.parse_path != prepared.source_path:
+            if (
+                prepared
+                and validated.suffix in PDF_EXTENSIONS
+                and (prepared.parse_path != prepared.source_path or not result.middle_json.metadata.document)
+            ):
                 result.middle_json.metadata.document = await run_sync_output(prepared.read_pdf_properties)
             # 先消费本轮已发出的解析通知，保持阶段和解析耗时的顺序。
             await asyncio.sleep(0)
@@ -239,6 +246,9 @@ class ConversionService:
                     await run_sync_output(temporary.write_bytes, result.derived_pdf_bytes)
             rendered_html = await run_sync_output(render_html_preview, artifacts, public_base_url=public_base_url)
             structured_json = await run_sync_output(artifacts.structured_content_path.read_text, encoding="utf-8")
+            await run_sync_output(
+                finalize_scan, artifacts, result, validated.source_path, page_range=page_text, scan_level=validated.tier
+            )
             run.artifacts = artifacts.as_state()
             logger.debug(
                 "WebUI output ready run_id={} artifacts={} elapsed={:.3f}s html_bytes={} json_bytes={} ready_at={:.3f}",
@@ -254,6 +264,8 @@ class ConversionService:
                 html=rendered_html,
                 structured_json=structured_json,
                 preview=_prepare_preview(validated.suffix, artifacts),
+                scan_level=validated.tier,
+                parse_mode=(result.middle_json.extensions.get("mineru") or {}).get("parse_mode", ""),
             )
 
     @staticmethod
