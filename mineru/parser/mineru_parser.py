@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from docvortex.document.contracts import HtmlSourceContext
 from docvortex.schema import DocumentProperties
@@ -18,9 +19,9 @@ from ..config import VlmConfig, get_config
 from ..errors import InvalidRequestError
 from ..filetypes import IMAGE_EXTENSIONS, PAGE_RANGE_PARSE_EXTENSIONS
 from ..integrations.docvortex import read_source_properties, translate_document_errors
+from ..types import FILE_SUFFIXES, FileSuffix, MiddleJson, ModelJson, PageInfo, Tier
 from ..utils.async_utils import run_sync
 from ..utils.logger import configure_global_log_level
-from ..types import FILE_SUFFIXES, FileSuffix, MiddleJson, ModelJson, PageInfo, Tier
 from .base import DocumentParser, ParseResult
 from .pagination import SINGLE_PAGE_IMAGE_PLAN, prepare_image_for_mineru, prepare_pdf_for_mineru
 from .tier import effort_for_tier
@@ -46,6 +47,8 @@ class _PreparedInput:
     pagination_plan_json: str | None = None
     pagination_plan_sha256: str | None = None
     single_image_plan_json: str | None = None
+    pdf_audit: dict[str, Any] | None = None
+    layout_pagination: dict[str, Any] | None = None
     pipeline_metadata: dict[str, object] = field(default_factory=dict)
 
     def result(self, middle_json: MiddleJson) -> ParseResult:
@@ -140,8 +143,12 @@ class MinerUParser(DocumentParser):
             from docvortex import __version__ as docvortex_version
 
             prepared.pipeline_metadata.update(
-                schema_version=1, docvortex_version=docvortex_version, image_analysis=self.image_analysis,
-                ocr_mode=self.parse_mode, tier=self.tier, duration_ms=round((time.perf_counter() - started) * 1000),
+                schema_version=1,
+                docvortex_version=docvortex_version,
+                image_analysis=self.image_analysis,
+                ocr_mode=self.parse_mode,
+                tier=self.tier,
+                duration_ms=round((time.perf_counter() - started) * 1000),
             )
         return prepared.result(middle_json)
 
@@ -158,6 +165,8 @@ class MinerUParser(DocumentParser):
             vlm_config=self.vlm_config,
             source_properties=prepared.source_properties,
             pipeline_metadata=prepared.pipeline_metadata,
+            pdf_audit=prepared.pdf_audit,
+            layout_pagination=prepared.layout_pagination,
         )
 
     async def _arun_analysis(self, prepared: _PreparedInput) -> tuple[MiddleJson, ModelJson]:
@@ -173,6 +182,8 @@ class MinerUParser(DocumentParser):
             vlm_config=self.vlm_config,
             source_properties=prepared.source_properties,
             pipeline_metadata=prepared.pipeline_metadata,
+            pdf_audit=prepared.pdf_audit,
+            layout_pagination=prepared.layout_pagination,
         )
 
     def _prepare_input(
@@ -251,7 +262,14 @@ class MinerUParser(DocumentParser):
             suffix,
             page_range,
         )
+        pdf_audit: dict[str, Any] | None = None
+        layout_pagination: dict[str, Any] | None = None
         if source_suffix == "pdf":
+            from docvortex.document.pdf.hidden_text import build_pdf_audit_extension
+
+            pdf_audit = build_pdf_audit_extension(original_bytes)
+            pre_pagination_retained = list(retained_page_indices) if retained_page_indices is not None else None
+            pre_pagination_broken = list(broken_page_indices) if broken_page_indices else []
             pagination = prepare_pdf_for_mineru(
                 file_bytes,
                 original_pdf=original_bytes,
@@ -268,6 +286,15 @@ class MinerUParser(DocumentParser):
                             for item in json.loads(pagination.plan_json)["page_mappings"]
                             if item["strategy"] == "broken"
                         ]
+                layout_pagination = {
+                    "coordinate_space": "paginated_pdf",
+                    "source_pdf_sha256": hashlib.sha256(original_bytes).hexdigest(),
+                    "derived_pdf_sha256": hashlib.sha256(pagination.pdf_bytes).hexdigest(),
+                    "scope": "selection" if pre_pagination_retained is not None else "document",
+                    "source_page_indices": pre_pagination_retained,
+                    "broken_page_indices": pre_pagination_broken,
+                    "options": pagination.pagination_options,
+                }
         frozen = pagination if pagination and pagination.paginated else None
         return _PreparedInput(
             file_name=file_name,
@@ -283,6 +310,8 @@ class MinerUParser(DocumentParser):
             single_image_plan_json=(
                 pagination.plan_json if pagination and pagination.source_kind == "image" and not pagination.paginated else None
             ),
+            pdf_audit=pdf_audit,
+            layout_pagination=layout_pagination,
         )
 
     def _maybe_adjust_pdf_bytes(

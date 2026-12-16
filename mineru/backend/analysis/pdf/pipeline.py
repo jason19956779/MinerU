@@ -10,15 +10,14 @@ from typing import TYPE_CHECKING, cast
 from docvortex.document.pdf import PDFDocument
 from loguru import logger
 
-from ....utils.timing import stage_timer
-
 from ....config import VlmConfig
 from ....model.runtime.execution import acquire_document, release_document
-from ....model.runtime.ownership import runtime_document_scope
-from ....utils.async_utils import run_sync
-from ....model.vlm.contracts import VlmPredictor
 from ....model.runtime.memory import clean_memory, trim_process_heap
+from ....model.runtime.ownership import runtime_document_scope
 from ....model.vlm.client import get_vlm_predictor
+from ....model.vlm.contracts import VlmPredictor
+from ....utils.async_utils import run_sync
+from ....utils.timing import stage_timer
 from ..contracts import AnalysisResult, AnalyzeEffort, ParseMode, ResolvedParseMode
 from .normalization import _normalize_pdf_model_list
 from .window import aio_process_pdf_windows, process_pdf_windows
@@ -178,7 +177,13 @@ def _build_pdf_analysis_result(
     state: _PDFAnalysis, model_list: list, effort: AnalyzeEffort, started_at: float
 ) -> AnalysisResult:
     """规范化模型结果，并在关闭现有 PDF 之前汇集各档位页面几何与裁图方向。"""
-    from docvortex.document.pdf.layout import extract_layout_geometry, attach_layout_image_rotations
+    from docvortex.document.pdf.layout import (
+        attach_layout_image_rotations,
+        attach_layout_render_options,
+        extract_layout_geometry,
+    )
+
+    from .images import get_load_images_auto_upscale, get_load_images_dpi, get_load_images_max_upscale_dpi
 
     assert state.document is not None
     # 规范化会删除 angle 并过滤无效块，先按对象保存裁图方向，再按最终索引登记。
@@ -189,6 +194,12 @@ def _build_pdf_analysis_result(
         geometry, diagnostics = extract_layout_geometry(state.document, None)
     rotation_pages = [[{**block, "angle": angles.get(id(block), 0)} for block in page] for page in model_list]
     attach_layout_image_rotations(geometry, rotation_pages, None)
+    attach_layout_render_options(
+        geometry,
+        dpi=get_load_images_dpi(),
+        auto_upscale=get_load_images_auto_upscale(),
+        max_upscale_dpi=get_load_images_max_upscale_dpi(),
+    )
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
     page_containers: dict[int, list[list[float]]] | None = None

@@ -627,4 +627,16 @@ ZH_MESSAGES: dict[str, str] = {
     "Output name collision: {existing} and {source} both map to {dest}": "输出名称冲突: {existing} 与 {source} 都映射到 {dest}",
     "--remote and --remote-url are mutually exclusive.": "--remote 与 --remote-url 互斥。",
     "Unsupported format: {format}": "不支持的格式: {format}",
+    # ---------------------------------------------------- kit rematerialize
+    "Re-materialize PDF visual assets from a source PDF and materialized middle JSON.": (
+        "根据源 PDF 与已物化的 middle JSON 重新生成 PDF 视觉素材。"
+    ),
+    "Source PDF file path": "源 PDF 文件路径",
+    "Materialized middle_json.json file path": "已物化的 middle_json.json 文件路径",
+    "Output directory for regenerated images": "重新生成图片的输出目录",
+    "Verify regenerated assets against docvortex_asset_manifest": "根据 docvortex_asset_manifest 校验重新生成的素材",
+    "Source PDF path is not a file: {path}": "源 PDF 路径不是文件: {path}",
+    "Middle JSON path is not a file: {path}": "Middle JSON 路径不是文件: {path}",
+    "Output path must be a directory: {path}": "输出路径必须是目录: {path}",
+    "Rematerialized {count} asset(s) into {output}.": "已重新生成 {count} 个素材至 {output}。",
 }

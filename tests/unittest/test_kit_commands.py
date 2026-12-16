@@ -19,11 +19,11 @@ from typer.testing import CliRunner
 import mineru.kit.main as kit_main
 from mineru.cli.main import app as mineru_app
 from mineru.cli.version_command import version_cmd
-from mineru.kit.commands import api_server, models, parse, router, vlm_server, webui
+from mineru.kit.commands import api_server, models, parse, rematerialize, router, vlm_server, webui
 from mineru.kit.main import app
 from mineru.kit.vlm_server import mlx_vlm_server
-from mineru.parser.base import ParseResult
 from mineru.model.registry import MODEL_COMPLETE_MARKER, ModelRepo
+from mineru.parser.base import ParseResult
 from mineru.types import Tier
 from mineru.version import __version__
 
@@ -399,6 +399,7 @@ def test_selected_commands_use_original_implementation_callbacks() -> None:
     root_command = get_command(app)
     callbacks = {
         "parse": parse.parse_cmd,
+        "rematerialize": rematerialize.rematerialize_cmd,
         "webui": webui.webui_cmd,
         "api-server": api_server.api_server_cmd,
         "vlm-server": vlm_server.vlm_server_cmd,
@@ -415,6 +416,7 @@ def test_selected_commands_use_original_implementation_callbacks() -> None:
     ("command", "expected_options"),
     [
         ("parse", ("--output", "--format", "--tier")),
+        ("rematerialize", ("--output", "--verify", "--no-verify")),
         ("webui", ("--api-url", "--server-name", "--tier")),
         ("api-server", ("--host", "--port", "--tier", "--preload-models")),
         ("vlm-server", ("--engine",)),
@@ -444,6 +446,7 @@ def test_kit_root_commands_keep_product_order() -> None:
 
     assert command.list_commands(None) == [
         "parse",
+        "rematerialize",
         "webui",
         "api-server",
         "file-parse-server",

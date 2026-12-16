@@ -9,11 +9,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from docvortex.analyzers.native.models import PdfModel
+from docvortex.document.pdf import PDFDocument, images
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
-from docvortex.analyzers.native.models import PdfModel
-from docvortex.document.pdf import PDFDocument, images
 from mineru.backend.analysis.pdf import window
 from mineru.backend.postprocess import document as postprocess_document
 from mineru.backend.postprocess import llm_aided
@@ -117,10 +117,10 @@ def test_flash_sparse_render_keeps_page_mapping_and_title_gate(
     models: list[ModelJson] = []
     original_postprocess = postprocess_document.model_json_to_middle_json
 
-    def capture_internal_model(model: ModelJson, *, llm_aided_config: LLMAidedConfig) -> MiddleJson:
+    def capture_internal_model(model: ModelJson, *, llm_aided_config: LLMAidedConfig, **kwargs: Any) -> MiddleJson:
         """在内部后处理边界检查页映射和素材，不通过公开结果暴露模型对象。"""
         models.append(model)
-        return original_postprocess(model, llm_aided_config=llm_aided_config)
+        return original_postprocess(model, llm_aided_config=llm_aided_config, **kwargs)
 
     monkeypatch.setattr(postprocess_document, "model_json_to_middle_json", capture_internal_model)
     source = _source(tmp_path / "pages.pdf")
@@ -136,7 +136,8 @@ def test_flash_sparse_render_keeps_page_mapping_and_title_gate(
     assert model.page_index_map == ([] if full else indices)
     assert result.middle_json.is_full_document is full
     assert model.metadata.producer.name == "mineru"
-    assert result.middle_json.extensions == model.extensions
+    assert {k: v for k, v in result.middle_json.extensions.items() if k != "docvortex_asset_manifest"} == model.extensions
+    assert "docvortex_asset_manifest" in result.middle_json.extensions
     assert title.await_count == int(full)
     if full:
         assert title.await_args.args[0] is result.pages
@@ -193,4 +194,13 @@ def test_flash_preserves_render_config_fallbacks(
         vlm_predictor=None,
     )
     assert actual is pages
-    attach.assert_called_once_with(document, pages, window_size=expected[0], timeout=expected[1], threads=expected[2])
+    attach.assert_called_once_with(
+        document,
+        pages,
+        window_size=expected[0],
+        timeout=expected[1],
+        threads=expected[2],
+        dpi=200,
+        auto_upscale=True,
+        max_upscale_dpi=320,
+    )

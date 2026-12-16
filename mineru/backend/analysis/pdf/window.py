@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from docvortex.document.pdf import PDFRenderSession
     from PIL.Image import Image
+
     from ....model.vlm.contracts import VlmPredictor
     from ....model.vlm.text_recognition import TextRecognitionResult
     from .inline_recognition import InlineRecognitionBatch
@@ -24,13 +25,12 @@ from docvortex.document.pdf.visuals import attach_visual_block_images_from_pdf
 from loguru import logger
 
 from ....config import get_config
-from ....utils.timing import stage_timer
-
 from ....model.runtime.execution import local_model_stage
-from ....utils.async_utils import drain_future, run_sync
 from ....model.runtime.memory import trim_process_heap
-from ..contracts import AnalyzeEffort
 from ....types import BBox, BlockType
+from ....utils.async_utils import drain_future, run_sync
+from ....utils.timing import stage_timer
+from ..contracts import AnalyzeEffort
 from .constants import (
     BATCH_RATIO,
     LAYOUT_BASE_BATCH_SIZE,
@@ -42,17 +42,20 @@ from .constants import (
 )
 from .images import (
     get_document_render_session,
+    get_load_images_auto_upscale,
+    get_load_images_dpi,
+    get_load_images_max_upscale_dpi,
     get_load_images_threads,
     get_load_images_timeout,
     load_images_from_pdf_bytes_range,
 )
 from .layout import (
-    _PageNoteEvidence,
     _build_vl_style_layout_blocks,
     _collect_table_items,
     _convert_vlm_results_to_model_list,
     _find_bottom_note_candidates,
     _normalize_xhigh_vlm_blocks,
+    _PageNoteEvidence,
     _restore_page_note_types,
 )
 from .normalization import _apply_layout_title_split
@@ -219,7 +222,6 @@ def _process_text_and_formulas(
     from .ocr import _apply_ocr_rec_results, _build_ocr_det_type_and_mfr_enable, _ocr_det
     from .tables import _apply_medium_table_recognition
     from .text.content import _fill_window_block_content_and_lines, _validate_text_formula_window_inputs
-
 
     _validate_text_formula_window_inputs(
         images_list,
@@ -629,9 +631,7 @@ def _prepare_window_result(
             [_normalize_page_size(image) for image in state.images_pil_list],
         )
     if parse_mode == "txt" and effort in {"high", "xhigh"}:
-        state.inline_recognition = prepare_inline_recognition(
-            state.images_layout_res, window_model_list, state.images_pil_list
-        )
+        state.inline_recognition = prepare_inline_recognition(state.images_layout_res, window_model_list, state.images_pil_list)
         state.inline_outputs = []
     return window_model_list
 
@@ -1003,6 +1003,9 @@ def process_pdf_windows(
             window_size=window_size,
             timeout=get_load_images_timeout(),
             threads=get_load_images_threads(),
+            dpi=get_load_images_dpi(),
+            auto_upscale=get_load_images_auto_upscale(),
+            max_upscale_dpi=get_load_images_max_upscale_dpi(),
             **({"session": render_session} if render_session is not None else {}),
         )
         return model_list

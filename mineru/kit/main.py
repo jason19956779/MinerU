@@ -32,6 +32,11 @@ COMMANDS: dict[str, CommandSpec] = {
     "parse": CommandSpec(
         ".commands.parse", "parse_cmd", "Parse files or directories into markdown, middle JSON, or zip outputs."
     ),
+    "rematerialize": CommandSpec(
+        ".commands.rematerialize",
+        "rematerialize_cmd",
+        "Re-materialize PDF visual assets from a source PDF and materialized middle JSON.",
+    ),
     "webui": CommandSpec(
         ".commands.webui", "webui_cmd", "Start the Gradio document parsing web UI backed by the MinerU V1 API."
     ),

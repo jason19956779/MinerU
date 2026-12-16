@@ -21,6 +21,8 @@ from PIL import Image, ImageDraw
 from mineru.backend import analyze
 from mineru.backend.analysis import office
 from mineru.backend.analysis.pdf import constants, formulas, normalization, pipeline, tables, visual_containers, window
+from mineru.backend.analysis.pdf import formulas as stage_formulas
+from mineru.model.runtime import hybrid as hybrid_runtime
 from mineru.types import (
     FILE_SUFFIXES,
     RAW_ALGORITHM,
@@ -34,9 +36,6 @@ from mineru.types import (
     ModelJson,
 )
 from mineru.version import __version__ as mineru_version
-
-from mineru.backend.analysis.pdf import formulas as stage_formulas
-from mineru.model.runtime import hybrid as hybrid_runtime
 
 JPEG_DATA_URI_PREFIX = "data:image/jpeg;base64,"
 RED = (255, 0, 0)
@@ -1085,7 +1084,7 @@ def test_aio_doc_analyze_matches_sync_signature() -> None:
 
 def test_doc_analyze_effort_annotation_exposes_only_supported_values() -> None:
     """验证同步和异步 Analyze 门面复用统一的 effort 与文件后缀类型。"""
-    expected_efforts = ("flash", "medium", "high", "xhigh")
+    expected_efforts = ("flash", "medium", "high", "xhigh", "hybrid")
     expected_suffixes = (
         "pdf",
         "doc",
@@ -1151,6 +1150,9 @@ def test_aio_doc_analyze_runs_sync_entrypoint_in_thread_and_forwards_arguments(
         "source_context": None,
         "vlm_config": None,
         "source_properties": None,
+        "pipeline_metadata": None,
+        "pdf_audit": None,
+        "layout_pagination": None,
     }
     assert observed["thread_id"] != caller_thread_id
 

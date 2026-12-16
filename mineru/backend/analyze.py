@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from typing import cast
+from copy import deepcopy
+from typing import Any, cast
 
 from docvortex.document.contracts import HtmlSourceContext
 from docvortex.schema import DocumentMetadata, DocumentProperties, Producer
@@ -40,6 +41,8 @@ def doc_analyze(
     vlm_config: VlmConfig | None = None,
     source_properties: DocumentProperties | None = None,
     pipeline_metadata: dict[str, object] | None = None,
+    pdf_audit: dict[str, Any] | None = None,
+    layout_pagination: dict[str, Any] | None = None,
 ) -> tuple[MiddleJson, ModelJson]:
     """生产严格 ModelJson，并在统一边界构造严格 MiddleJson。"""
     configure_global_log_level()
@@ -83,7 +86,15 @@ def doc_analyze(
 
         result = analyze_office(file_bytes, cast(OfficeSuffix, file_suffix))
 
-    model_json = _build_model_json(result, file_suffix, page_index_map, source_properties)
+    resolved_pdf_audit = _resolve_pdf_audit(file_bytes, page_index_map, pdf_audit) if file_suffix == "pdf" else None
+    model_json = _build_model_json(
+        result,
+        file_suffix,
+        page_index_map,
+        source_properties,
+        pdf_audit=resolved_pdf_audit,
+        layout_pagination=layout_pagination,
+    )
     from .postprocess.document import model_json_to_middle_json
 
     mapped_containers = _remap_page_containers(result.page_containers, page_index_map)
@@ -94,6 +105,10 @@ def doc_analyze(
         page_containers=mapped_containers,
         pipeline_metadata=pipeline_metadata,
     )
+    if file_suffix == "pdf":
+        from docvortex.export import attach_pdf_asset_manifest
+
+        attach_pdf_asset_manifest(middle_json)
     return middle_json, model_json
 
 
@@ -108,6 +123,8 @@ async def aio_doc_analyze(
     vlm_config: VlmConfig | None = None,
     source_properties: DocumentProperties | None = None,
     pipeline_metadata: dict[str, object] | None = None,
+    pdf_audit: dict[str, Any] | None = None,
+    layout_pagination: dict[str, Any] | None = None,
 ) -> tuple[MiddleJson, ModelJson]:
     """vLLM/HTTP 的 PDF 分析使用原生异步编排，其余路径保持受控线程回退。"""
     configure_global_log_level()
@@ -130,6 +147,8 @@ async def aio_doc_analyze(
             vlm_config=vlm_config,
             source_properties=source_properties,
             pipeline_metadata=pipeline_metadata,
+            pdf_audit=pdf_audit,
+            layout_pagination=layout_pagination,
         )
     if source_properties is None:
         source_properties = await run_sync(read_source_properties, file_bytes, file_suffix, source_context)
@@ -143,8 +162,23 @@ async def aio_doc_analyze(
         image_analysis=image_analysis,
         vlm_config=vlm_config,
     )
-    model_json = await run_sync(_build_model_json, result, file_suffix, page_index_map, source_properties)
+    resolved_pdf_audit = (
+        await run_sync(_resolve_pdf_audit, file_bytes, page_index_map, pdf_audit) if file_suffix == "pdf" else None
+    )
+    model_json = await run_sync(
+        _build_model_json,
+        result,
+        file_suffix,
+        page_index_map,
+        source_properties,
+        pdf_audit=resolved_pdf_audit,
+        layout_pagination=layout_pagination,
+    )
     middle_json = await aio_model_json_to_middle_json(model_json, llm_aided_config=get_config().llm_aided)
+    if file_suffix == "pdf":
+        from docvortex.export import attach_pdf_asset_manifest
+
+        await run_sync(attach_pdf_asset_manifest, middle_json)
     return middle_json, model_json
 
 
@@ -167,11 +201,48 @@ def _remap_page_containers(
     """Remap dense sequential PDF page indices to explicit page_index_map coordinates."""
     if not page_containers or not page_index_map:
         return page_containers
-    return {
-        int(page_index_map[idx]): rects
-        for idx, rects in page_containers.items()
-        if 0 <= idx < len(page_index_map)
-    }
+    return {int(page_index_map[idx]): rects for idx, rects in page_containers.items() if 0 <= idx < len(page_index_map)}
+
+
+def _resolve_pdf_audit(
+    file_bytes: bytes,
+    page_index_map: list[int] | None,
+    pdf_audit: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Scan PDF bytes for hidden-text anomalies and remap 1-based physical pages if sliced."""
+    if pdf_audit is not None:
+        return deepcopy(pdf_audit)
+    from docvortex.document.pdf.hidden_text import build_pdf_audit_extension
+    from pypdfium2 import PdfiumError
+
+    try:
+        audit = build_pdf_audit_extension(file_bytes)
+    except PdfiumError as exc:
+        logger.warning("pdf_audit_unavailable: {}", exc)
+        return None
+    if page_index_map:
+        anomalies = audit.get("hidden_text_anomalies")
+        if isinstance(anomalies, list):
+            remapped_anomalies = []
+            for item in anomalies:
+                if not isinstance(item, dict):
+                    continue
+                local_page = item.get("page")
+                if type(local_page) is int and 1 <= local_page <= len(page_index_map):
+                    remapped_anomalies.append({**item, "page": int(page_index_map[local_page - 1]) + 1})
+                else:
+                    remapped_anomalies.append(item)
+            audit["hidden_text_anomalies"] = remapped_anomalies
+        outline = audit.get("pdf_outline")
+        if isinstance(outline, list):
+            audit["pdf_outline"] = [
+                {**entry, "page_idx": int(page_index_map[entry["page_idx"]])}
+                for entry in outline
+                if isinstance(entry, dict)
+                and type(entry.get("page_idx")) is int
+                and 0 <= entry["page_idx"] < len(page_index_map)
+            ]
+    return audit
 
 
 def _build_model_json(
@@ -179,14 +250,28 @@ def _build_model_json(
     file_suffix: FileSuffix,
     page_index_map: list[int] | None,
     source_properties: DocumentProperties,
+    *,
+    pdf_audit: dict[str, Any] | None = None,
+    layout_pagination: dict[str, Any] | None = None,
 ) -> ModelJson:
     """共享模型协议构造，保持生产者、页映射和 MinerU 扩展完全一致。"""
     _log_infer_performance(file_suffix, len(result.model_list), result.elapsed)
     extensions = build_metadata(effort=result.effort, parse_mode=result.parse_mode)
     if file_suffix == "pdf" and result.layout_geometry is not None:
-        from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
+        from docvortex.document.pdf.layout import (
+            LAYOUT_EXTENSION,
+            attach_layout_pagination,
+            remap_layout_geometry,
+        )
 
-        extensions[LAYOUT_EXTENSION] = remap_layout_geometry(result.layout_geometry, page_index_map)
+        remapped_layout = remap_layout_geometry(result.layout_geometry, page_index_map)
+        if layout_pagination is not None:
+            attach_layout_pagination(remapped_layout, layout_pagination)
+        extensions[LAYOUT_EXTENSION] = remapped_layout
+    if file_suffix == "pdf" and pdf_audit is not None:
+        from docvortex.document.pdf.hidden_text import PDF_AUDIT_EXTENSION
+
+        extensions[PDF_AUDIT_EXTENSION] = pdf_audit
     return ModelJson(
         pages=result.model_list,
         page_index_map=page_index_map or [],

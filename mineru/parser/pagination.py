@@ -9,10 +9,10 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from io import BytesIO
 from dataclasses import asdict, dataclass
+from io import BytesIO
 from types import EllipsisType
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from loguru import logger
 
@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from docvortex.document.image_pagination import ImagePaginationOptions
 
 from ..integrations.docvortex import translate_document_errors
-
 
 SINGLE_PAGE_IMAGE_PLAN = "mineru_single_page_image_plan"
 _PDF_PAGINATION_DISABLED = ContextVar[bool]("_PDF_PAGINATION_DISABLED", default=False)
@@ -48,6 +47,7 @@ class PreparedPaginatedPdf:
     plan_sha256: str | None = None
     source_page_count: int = 1
     output_page_count: int = 1
+    pagination_options: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -222,7 +222,10 @@ def prepare_pdf_for_mineru(
                         subset_excluded.reason, subset_excluded.source_page_count, subset_excluded.source_pdf_sha256
                     )
                     return PreparedPaginatedPdf(
-                        pdf_bytes, False, "pdf", subset_excluded.reason,
+                        pdf_bytes,
+                        False,
+                        "pdf",
+                        subset_excluded.reason,
                         source_page_count=subset_excluded.source_page_count or 0,
                         output_page_count=subset_excluded.output_page_count or 0,
                     )
@@ -244,7 +247,10 @@ def prepare_pdf_for_mineru(
                         original_excluded.reason, original_excluded.source_page_count, original_excluded.source_pdf_sha256
                     )
                     return PreparedPaginatedPdf(
-                        pdf_bytes, False, "pdf", original_excluded.reason,
+                        pdf_bytes,
+                        False,
+                        "pdf",
+                        original_excluded.reason,
                         source_page_count=original_excluded.source_page_count or 0,
                         output_page_count=len(source_indices),
                     )
@@ -316,6 +322,7 @@ def prepare_pdf_for_mineru(
         hashlib.sha256(plan_json.encode()).hexdigest(),
         source_count or 1,
         len(mappings),
+        pagination_options=asdict(options),
     )
 
 

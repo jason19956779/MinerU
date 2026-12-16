@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from task_test_utils import build_default_zip
-
 import base64
 import json
 import zipfile
@@ -15,6 +13,7 @@ from bs4 import BeautifulSoup
 from docvortex.document.pdf import PDFDocument
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
+from task_test_utils import build_default_zip
 
 from mineru.kit.common import save_parse_result
 from mineru.kit.gradio import artifacts as gradio_artifacts
@@ -98,7 +97,10 @@ def test_save_externalizes_assets_without_changing_json_only_contract(tmp_path: 
         if name.startswith("images/"):
             assert payload == image
     saved = json.loads(entries["middle_json.json"])
-    assert saved["extensions"] == result.middle_json.extensions
+    assert all(saved["extensions"].get(k) == v for k, v in result.middle_json.extensions.items())
+    manifest = saved["extensions"]["docvortex_asset_manifest"]
+    assert manifest["version"] == 1
+    assert set(manifest["assets"]) == {"images/page_4_table_2.png", "images/page_4_table_image_2_1.png"}
     for name in ("middle_json.json", "markdown.md", "structured_content.json"):
         assert b"data:image/" not in entries[name]
         assert b"images/page_4_table_image_2_1.png" in entries[name]
@@ -124,7 +126,8 @@ def test_server_zip_roundtrip_restores_direct_and_markup_images(
         include_images=include_images,
     )
     assert not hasattr(restored, "_model_output")
-    assert restored.middle_json.extensions == result.middle_json.extensions
+    assert all(restored.middle_json.extensions.get(k) == v for k, v in result.middle_json.extensions.items())
+    assert "docvortex_asset_manifest" in restored.middle_json.extensions
     body = restored.pages[0].blocks[0].content[0]
     if include_images:
         assert body.image_path is None
