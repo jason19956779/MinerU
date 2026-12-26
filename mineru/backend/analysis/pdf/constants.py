@@ -123,6 +123,7 @@ NOT_EXTRACT_TYPES = {
     _VLM_UNCLASSIFIED_TITLE_TYPE,
     BlockType.DOC_TITLE,
     BlockType.PARAGRAPH_TITLE,
+    BlockType.ASIDE_TEXT,
     BlockType.HEADER,
     BlockType.FOOTER,
     BlockType.PAGE_NUMBER,

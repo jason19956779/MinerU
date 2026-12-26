@@ -146,10 +146,9 @@ async def aio_analyze_pdf(
                 raise ValueError("Native async PDF analysis requires a high/xhigh VLM pipeline")
             infer_started_at = time.perf_counter()
             if effort == "hybrid":
-                from .hybrid_candidate import process_hybrid_pdf_pages
+                from .hybrid_candidate import aio_process_hybrid_pdf_pages
 
-                model_list = await run_sync(
-                    process_hybrid_pdf_pages,
+                model_list = await aio_process_hybrid_pdf_pages(
                     file_bytes,
                     state.document,
                     parse_mode=state.parse_mode,

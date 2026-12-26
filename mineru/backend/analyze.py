@@ -104,6 +104,7 @@ def doc_analyze(
         effort=effort,
         page_containers=mapped_containers,
         pipeline_metadata=pipeline_metadata,
+        pdf_bytes=file_bytes if file_suffix == "pdf" else None,
     )
     if file_suffix == "pdf":
         from docvortex.export import attach_pdf_asset_manifest
@@ -130,7 +131,7 @@ async def aio_doc_analyze(
     configure_global_log_level()
     _validate_analyze(effort, file_suffix, page_index_map)
     native_async = False
-    if file_suffix == "pdf" and effort in {"high", "xhigh"}:
+    if file_suffix == "pdf" and effort in {"high", "xhigh", "hybrid"}:
         from ..model.vlm.client import uses_native_async_vlm
 
         native_async = await run_sync(uses_native_async_vlm, vlm_config)
@@ -174,7 +175,15 @@ async def aio_doc_analyze(
         pdf_audit=resolved_pdf_audit,
         layout_pagination=layout_pagination,
     )
-    middle_json = await aio_model_json_to_middle_json(model_json, llm_aided_config=get_config().llm_aided)
+    mapped_containers = _remap_page_containers(result.page_containers, page_index_map)
+    middle_json = await aio_model_json_to_middle_json(
+        model_json,
+        llm_aided_config=get_config().llm_aided,
+        effort=effort,
+        page_containers=mapped_containers,
+        pipeline_metadata=pipeline_metadata,
+        pdf_bytes=file_bytes if file_suffix == "pdf" else None,
+    )
     if file_suffix == "pdf":
         from docvortex.export import attach_pdf_asset_manifest
 
@@ -198,7 +207,7 @@ def _remap_page_containers(
     page_containers: dict[int, list[list[float]]] | None,
     page_index_map: list[int] | None,
 ) -> dict[int, list[list[float]]] | None:
-    """Remap dense sequential PDF page indices to explicit page_index_map coordinates."""
+    """将稠密顺序 PDF 页码映射为显式 page_index_map 物理页码。"""
     if not page_containers or not page_index_map:
         return page_containers
     return {int(page_index_map[idx]): rects for idx, rects in page_containers.items() if 0 <= idx < len(page_index_map)}
@@ -209,7 +218,7 @@ def _resolve_pdf_audit(
     page_index_map: list[int] | None,
     pdf_audit: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Scan PDF bytes for hidden-text anomalies and remap 1-based physical pages if sliced."""
+    """扫描 PDF 隐藏文本异常与大纲，并在切片时重映射物理页码。"""
     if pdf_audit is not None:
         return deepcopy(pdf_audit)
     from docvortex.document.pdf.hidden_text import build_pdf_audit_extension

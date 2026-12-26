@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from tools.compare_pdf_pipeline import _compact_panel_chart, _dense_thumbnail, _inline, _ocr_segment
+from tools.compare_pdf_pipeline import _compact_panel_chart, _dense_thumbnail, _ocr_segment
 
 Block = dict[str, Any]
 LEFT = "Figure 3: Example legend on the left."
@@ -93,11 +93,3 @@ def test_ocr_abstains_on_ambiguous_or_unverified_captions(label: str, gaps: int,
             image.paste(255, (x, 510, x + 10, 600))
         _ocr_segment(predictor, image, blocks)
     assert predictor.calls == calls and blocks == before
-
-
-def test_inline_falls_back_on_unusable_equation_response() -> None:
-    assert _inline([{"type": "equation", "content": r"\[\rho=0.05\]"}]) == r"\(\rho=0.05\)"
-    for value in ("", r"\[ \]", r"\[x", "x", r"\[[Non-Text]\]"):
-        assert _inline([{"type": "equation", "content": value}]) is None
-    assert _inline([]) is None
-    assert _inline([{"type": "text", "content": r"\[x\]"}]) is None

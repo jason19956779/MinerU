@@ -1,5 +1,50 @@
 # MinerU Project Coding Standards
 
+## PDF-to-Markdown Priorities
+
+**Accuracy is MinerU's primary KPI.** A reader should be able to use a journal article's Markdown without checking every claim, equation or table against the PDF. Aim for an extremely low error rate across document families. A speed gain cannot justify silently losing or changing source content.
+
+Apply these principles when designing, implementing and reviewing PDF changes. State the reader-visible problem, the affected paths and the evidence that would justify the change. Use focused checks during development. Apply the full comparison below before promoting a change to a production default.
+
+### 1. Measure accuracy against the source
+
+- Trace errors from the visible PDF through recognition, `ModelJson`, `MiddleJson` and the delivered Markdown. Check default and full rendering against their respective inclusion rules. Count omitted, invented, duplicated and reordered content.
+- Report character error rate as `(insertions + deletions + substitutions) / reference characters`. Track errors that change meaning separately. Check signs, numbers, units, math symbols, subscripts and superscripts, table values under the correct headers, reading order, caption ownership and footnote anchors. A value in the wrong cell is wrong even when every digit survives.
+- Use model confidence, baseline agreement and automated checks to find cases for inspection. Verify correctness against source-backed references. Investigate critical regressions individually and keep the affected baseline when evidence is inconclusive.
+
+### 2. Improve speed while preserving fidelity
+
+- Profile the complete parse and render path. Measure native PDFs, scans, mixed pages, math, complex tables and multi-column layouts separately. Pair baseline and candidate on identical inputs, page ranges, options and hardware. Separate cold start from warm throughput and report median and p95 latency, failures and fallback frequency.
+- Require exact output parity for speed-only changes. Treat any change to recognition, routing or content as a quality experiment. Measure both the work avoided and errors introduced by each shortcut.
+
+### 3. Require repeatable transcription
+
+For each representative PDF and configuration in a release comparison, run ten independent end-to-end parses with result-cache reuse disabled. Fix input bytes, code, dependencies, model weights, settings, device and execution provider. Require **10/10 byte-identical Markdown outputs** per render mode. Compare ordered `MiddleJson` content, structure, links and asset digests as well. Exclude only documented volatile run metadata. Preserve punctuation, whitespace, ordering and symbols in the comparison.
+
+Record each run's hashes. On divergence, locate the first differing stage and retain a minimal reproducer. Test process restarts, batch or window sizes, sync and async paths, and different providers separately where relevant. Report any untested configuration explicitly.
+
+### 4. Keep the architecture adaptable
+
+Follow [implementation ownership](#1-implementation-ownership). Keep DocVortex independently usable. MinerU supplies OCR, VLM and the SaT ONNX resolver through explicit interfaces. Preserve source regions and reading order across stages. Make each routing decision and fallback traceable, independently testable and reversible. Prefer evidence from the document over publisher names, filenames, page numbers or memorized text. Exercise counterexamples from other journals, languages and layouts.
+
+### 5. Use the experiment lab to make decisions
+
+- Develop new Hybrid candidates in [experiment/](experiment/README.md). Store versioned evidence, review packs and comparable run history in [benchmark/](benchmark/README.md). Maintain reusable sampling, review and scoring tools under [tools/](tools/REVIEW_DESIGN.md). Keep production independent of the lab. Promote a validated change with its regression tests only after the release comparison passes.
+
+- Before tuning, record the hypothesis, production baseline, acceptance criteria and failure conditions. Change one factor at a time, then check interactions. Distinguish frozen replay from live parsing and reviewed development examples from independent evaluation. A repeatable error is still an accuracy failure.
+- Sample pages independently of detector output so missed regions count. Split by document family before tuning. Keep challenge cases separate from representative samples. Preserve original reviewer decisions and uncertainty. Treat a holdout used for tuning as regression data and reserve new families for evaluation.
+- Follow the [experiment policy](experiment/README.md). Record both repositories' revisions and local changes, the packages actually loaded, input and model hashes, commands, environment, outputs and timings. Keep private evidence local. Report per-document and per-category results, counts and denominators, coverage, uncertainty and failures. Missing evidence is unscored. A required check that fails or lacks evidence prevents promotion.
+- Conclude with a decision to adopt, revise or reject, the remaining risks and the next test. Turn confirmed failures into regression cases. Keep experimental behavior separate from the released Hybrid baseline until the evidence supports promotion.
+
+#### Human-in-the-loop verification
+
+**Human verification is central to MinerU's experiment lab. The Python tools that prepare evidence, collect decisions and score results are core MinerU components.** Maintain them with the same care as the transcription pipeline.
+
+- Follow the [silver and gold review workflow](experiment/README.md#human-in-the-loop-verification). Use silver labels to explore errors and prioritize review. Count a label as human-verified gold only for the question a reviewer resolved against the source. Automated checks and model agreement cannot confer that status.
+- Design the review task alongside the experiment. Show the exact question, the target region and enough surrounding PDF content to answer it. Let reviewers flag insufficient evidence. Preserve original answers, corrections and unresolved cases across regeneration and resume.
+- Evaluate production accuracy against frozen, independently reviewed references that cover the affected behavior. Reuse suitable existing gold labels. Report automated results, human verification coverage and unresolved cases separately.
+- Keep reusable review tools and tests under version control. Review changes to task generation, displays, label formats and scoring for their effect on past decisions and benchmark comparability. Test with synthetic examples and keep private reviewer data local.
+
 ## Development Environment
 
 Use **uv** to manage Python virtual environments and dependencies.
@@ -209,7 +254,7 @@ MinerU retains OCR, VLM, and Hybrid inference (`hybrid_candidate.py`, `layout_re
 - **Flash + `txt`** uses the DocVortex native PDF model.
 - **Flash + `auto`** routes the `txt` classification to DocVortex and the `ocr` classification to MinerU's existing Flash OCR.
 - **Flash + `ocr`** uses the existing Flash OCR directly.
-- **Hybrid (`effort="hybrid"`)** is PDF-only (rejected for non-PDFs in `doc_analyze`), executes `process_hybrid_pdf_pages` + Option A borderline `text` rescue (`layout_rescue.py`) + DocVortex `project_hybrid_middle_json` with `SaTOnnxResolver`, and falls back to `run_sync` in `aio_doc_analyze`.
+- **Hybrid (`effort="hybrid"`)** is PDF-only. It combines Hybrid page inference, borderline `text` rescue (`layout_rescue.py`) and DocVortex `project_hybrid_middle_json` with `SaTOnnxResolver`. The 4.4.3+jason.3 release uses `run_sync` for Hybrid in `aio_doc_analyze`. The experimental pipeline also supports `aio_process_hybrid_pdf_pages` when native async VLM dispatch is selected. Verify the actual path when comparing runs.
 - **Other tiers** retain their existing inference pipelines and share DocVortex's basic PDF access, types, post-processing, and rendering capabilities.
 
 Native parsing must avoid adding its own classification or OCR fallback. Native formats other than PDF support only whole-document parsing. PDF page ranges continue to use `1-5`, `r1`, and `all`.
@@ -240,7 +285,7 @@ The nine outputs are Markdown, HTML, LaTeX, DOCX, EPUB, PDF, Structured Content,
 
 ### 5. PDF and Dependency Direction
 
-DocVortex maintains the types for PDF characters, fragments, lines, and rectangles. The project has removed its pdftext dependency and the runtime branches for versions 0.6 and 0.7. MinerU pins the fork build `docvortex==0.8.6+mineru.10` (`downstream/compatibility.toml`) and requires `pypdfium2>=5.13.0,<6` in `pyproject.toml`. MinerU installations must also satisfy DocVortex's version constraints.
+DocVortex maintains the types for PDF characters, fragments, lines, and rectangles. The project has removed its pdftext dependency and the runtime branches for versions 0.6 and 0.7. Use the exact DocVortex fork build pinned in [pyproject.toml](pyproject.toml) and verify it against [the compatibility manifest](downstream/compatibility.toml). MinerU requires `pypdfium2>=5.13.0,<6` and must also satisfy DocVortex's version constraints.
 
 Use DocVortex's shared lock and resource management when accessing the same PDFium runtime. Pass bytes and materialized data across process boundaries. Keep raw handles in their owning process.
 

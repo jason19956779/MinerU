@@ -82,10 +82,12 @@ def test_postprocess_document_routes_hybrid_vs_standard(monkeypatch: pytest.Monk
         continuation_resolver: Any = None,
         resolver_mode: str = "hybrid",
         page_containers: Any = None,
+        pdf_document: Any = None,
     ) -> tuple[Any, dict[str, Any]]:
         assert continuation_resolver is fake_resolver
         assert resolver_mode == "hybrid"
         assert page_containers == {0: [[0.1, 0.1, 0.5, 0.5]]}
+        assert pdf_document is None
         calls.append("hybrid")
         return orig_build(m), {}
 

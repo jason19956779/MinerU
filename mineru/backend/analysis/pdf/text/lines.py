@@ -38,6 +38,15 @@ def group_spans_to_lines(spans: list[_AnalyzeSpan]) -> list[_AnalyzeLine]:
             span.type = ContentType.INLINE_EQUATION
 
     if is_vertical_text_block_by_spans(spans):
+        tagged_270 = sum(1 for span in spans if span.metadata.get("_vertical_writing_angle") == 270)
+        tagged_other = sum(
+            1
+            for span in spans
+            if span.metadata.get("_vertical_writing_angle") is not None
+            and span.metadata.get("_vertical_writing_angle") != 270
+        )
+        if tagged_270 > tagged_other:
+            return _vertical_line_sort_spans_bottom_to_top(_merge_spans_to_vertical_line_ltr(spans))
         return vertical_line_sort_spans_from_top_to_bottom(merge_spans_to_vertical_line(spans))
     return line_sort_spans_by_left_to_right(merge_spans_to_line(spans))
 
@@ -88,6 +97,41 @@ def merge_spans_to_vertical_line(
             current_line = [span]
     lines.append(current_line)
     return lines
+
+
+def _merge_spans_to_vertical_line_ltr(
+    spans: list[_AnalyzeSpan],
+    threshold: float = 0.6,
+) -> list[list[_AnalyzeSpan]]:
+    """将 270 度旋转竖排 span 从左到右聚合成列。"""
+    if not spans:
+        return []
+    spans.sort(key=lambda span: span.bbox[0])
+    lines: list[list[_AnalyzeSpan]] = []
+    current_line = [spans[0]]
+    special_types = {ContentType.INTERLINE_EQUATION, ContentType.IMAGE, ContentType.TABLE}
+    for span in spans[1:]:
+        if span.type in special_types or any(item.type in special_types for item in current_line):
+            lines.append(current_line)
+            current_line = [span]
+        elif _is_overlaps_x_exceeds_threshold(span.bbox, current_line[-1].bbox, threshold):
+            current_line.append(span)
+        else:
+            lines.append(current_line)
+            current_line = [span]
+    lines.append(current_line)
+    return lines
+
+
+def _vertical_line_sort_spans_bottom_to_top(
+    vertical_lines: list[list[_AnalyzeSpan]],
+) -> list[_AnalyzeLine]:
+    """将 270 度旋转竖排列内 span 从下到上排序。"""
+    line_objects: list[_AnalyzeLine] = []
+    for line in vertical_lines:
+        line.sort(key=lambda span: span.bbox[3], reverse=True)
+        line_objects.append(_line_from_spans(line))
+    return line_objects
 
 
 def line_sort_spans_by_left_to_right(

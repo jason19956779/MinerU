@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import difflib
 import math
 import re
 from copy import deepcopy
@@ -28,16 +29,23 @@ from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
 from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
+from .icon_fonts import apply_icon_replacements_to_chars, build_page_icon_font_replacements
 from .native import (
+    CONTROL_CHAR_FULL_REPLACE_RATIO,
+    DISALLOWED_CONTROL_CHAR_RE,
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
     POST_OCR_FALLBACK_CONTENT_KEY,
+    POST_OCR_REASON_CONTROL_CHAR,
+    POST_OCR_REASON_KEY,
     SpanBlockMatcher,
     __replace_ligatures,
     __replace_unicode,
     _clear_post_ocr_fallback,
+    _extract_rotated_vertical_span_text,
     _is_supported_rotation,
     _replace_private_use_chars,
     _restore_post_ocr_fallback,
+    _strip_disallowed_control_chars,
     txt_spans_extract,
 )
 
@@ -253,7 +261,7 @@ _ADJACENT_FIGURE_LABEL_RE = re.compile(
 def _split_adjacent_figure_captions(
     blocks: list[dict[str, Any]], spans: list[_AnalyzeSpan], size: tuple[float, float], geometry: PDFPageTextGeometry | None
 ) -> None:
-    """Split merged detector lines before assigning native glyphs to neighboring figures."""
+    """在将原生字形分配给相邻图块前，拆分被检测器合并的并排图注行。"""
     if geometry is None:
         return
     width, height = size
@@ -350,6 +358,48 @@ def _group_page_spans_by_block(
     return block_lines
 
 
+def _recover_rotated_native_text_blocks(
+    page_model_list: list[dict[str, Any]],
+    block_lines: dict[int, list[_AnalyzeLine]],
+    page_size: tuple[float, float],
+    geometry: PDFPageTextGeometry | None,
+) -> None:
+    """直接恢复 90/270 度旋转的非表格原生文本块，避免 ocr_det 裁切丢字。"""
+    if geometry is None or not geometry.chars:
+        return
+    for block_idx, lines in list(block_lines.items()):
+        block_item = page_model_list[block_idx]
+        block_type = str(block_item.get("type") or block_item.get("label") or "")
+        if block_type in CODE_CONTENT_BLOCK_TYPES:
+            continue
+        existing_content = block_item.get("content")
+        if (isinstance(existing_content, str) and existing_content.strip()) or (
+            existing_content and not isinstance(existing_content, str)
+        ):
+            continue
+        if any(span.type == ContentType.INLINE_EQUATION for line in lines for span in line.spans):
+            continue
+        block_bbox = _bbox_to_pixel_bbox(block_item.get("bbox"), page_size)
+        if block_bbox is None:
+            continue
+        rot_text, dom_angle = _extract_rotated_vertical_span_text(block_bbox, geometry.chars)
+        if dom_angle in (90, 270) and rot_text and not DISALLOWED_CONTROL_CHAR_RE.search(rot_text):
+            block_lines[block_idx] = [
+                _AnalyzeLine(
+                    bbox=block_bbox,
+                    spans=[
+                        _AnalyzeSpan(
+                            type=ContentType.TEXT,
+                            bbox=block_bbox,
+                            content=rot_text,
+                            score=1.0,
+                            metadata={"_vertical_writing_angle": dom_angle},
+                        )
+                    ],
+                )
+            ]
+
+
 def _recover_native_drop_caps(
     page_model_list: list[dict[str, Any]],
     block_lines: dict[int, list[_AnalyzeLine]],
@@ -443,6 +493,34 @@ def _recover_native_drop_caps(
             break
 
 
+def _splice_ocr_control_char_repairs(native_text: str, ocr_text: str) -> str:
+    """仅用 OCR 文本修补控制字符损坏片段，完整保留原生纯净文本。"""
+    ocr_clean = _strip_disallowed_control_chars(ocr_text).strip()
+    ctrl_count = len(DISALLOWED_CONTROL_CHAR_RE.findall(native_text))
+    if ctrl_count == 0:
+        return native_text
+    if not ocr_clean:
+        return _strip_disallowed_control_chars(native_text)
+    non_ws = sum(1 for ch in native_text if not ch.isspace())
+    if non_ws == 0 or (ctrl_count / non_ws) >= CONTROL_CHAR_FULL_REPLACE_RATIO:
+        return ocr_clean
+
+    parts: list[str] = []
+    matcher = difflib.SequenceMatcher(None, native_text, ocr_clean, autojunk=False)
+    for _tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        src = native_text[i1:i2]
+        if not DISALLOWED_CONTROL_CHAR_RE.search(src):
+            parts.append(src)
+            continue
+        dst = ocr_clean[j1:j2]
+        local_ctrls = len(DISALLOWED_CONTROL_CHAR_RE.findall(src))
+        if len(dst) <= len(src) + 4 * local_ctrls + 2:
+            parts.append(dst)
+        else:
+            parts.append(_strip_disallowed_control_chars(src))
+    return _strip_disallowed_control_chars("".join(parts))
+
+
 def _apply_window_post_ocr(
     local_model_context: HybridLocalModelContext,
     page_block_lines_list: list[dict[int, list[_AnalyzeLine]]],
@@ -480,7 +558,16 @@ def _apply_window_post_ocr(
         if ocr_score > OcrConfidence.min_confidence and (
             POST_OCR_FALLBACK_CONTENT_KEY not in span.metadata or ocr_text.strip()
         ):
-            span.content = ocr_text
+            if (
+                span.metadata.get(POST_OCR_REASON_KEY) == POST_OCR_REASON_CONTROL_CHAR
+                and POST_OCR_FALLBACK_CONTENT_KEY in span.metadata
+            ):
+                span.content = _splice_ocr_control_char_repairs(
+                    str(span.metadata[POST_OCR_FALLBACK_CONTENT_KEY]),
+                    ocr_text,
+                )
+            else:
+                span.content = ocr_text
             span.score = float(f"{ocr_score:.3f}")
             _clear_post_ocr_fallback(span)
         elif _restore_post_ocr_fallback(span):
@@ -488,6 +575,10 @@ def _apply_window_post_ocr(
         else:
             span.content = ""
             span.score = 0.0
+
+
+_TRAILING_WORD_HYPHEN_RE = re.compile(r"[A-Za-z]{2,}-$")
+_LEADING_INLINE_MATH_MINUS_RE = re.compile(r"^\\\(\-\s*(?=[A-Za-z\\])")
 
 
 def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
@@ -506,22 +597,58 @@ def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
     return parts
 
 
+def _render_line_content(line: _AnalyzeLine) -> str:
+    """拼接行内 Span 内容，并在相邻文本与行内公式边界去除重复连字符。"""
+    items: list[tuple[_AnalyzeSpan, str]] = []
+    for span in line.spans:
+        if span.type == ContentType.TEXT:
+            content = str(span.content or "").strip()
+        elif span.type == ContentType.INLINE_EQUATION:
+            latex = str(span.content or "").strip()
+            content = latex if span.content_format == "text_with_inline_math" else (f"\\({latex}\\)" if latex else "")
+        else:
+            continue
+        if content:
+            items.append((span, content))
+    if not items:
+        return ""
+
+    rendered_parts = [items[0][1]]
+    prev_span, prev_text = items[0]
+    for curr_span, curr_text in items[1:]:
+        max_height = max(prev_span.bbox[3] - prev_span.bbox[1], curr_span.bbox[3] - curr_span.bbox[1])
+        if (
+            prev_span.type == ContentType.TEXT
+            and curr_span.type == ContentType.INLINE_EQUATION
+            and _TRAILING_WORD_HYPHEN_RE.search(prev_text) is not None
+            and _LEADING_INLINE_MATH_MINUS_RE.match(curr_text) is not None
+            and curr_span.bbox[0] <= prev_span.bbox[2] + max_height * 0.5
+        ):
+            deduped = _LEADING_INLINE_MATH_MINUS_RE.sub(r"\(", curr_text, count=1)
+            rendered_parts.append(deduped)
+            prev_span, prev_text = curr_span, deduped
+        else:
+            rendered_parts.append(" ")
+            rendered_parts.append(curr_text)
+            prev_span, prev_text = curr_span, curr_text
+    return "".join(rendered_parts)
+
+
 def _replace_residual_private_use_text(block_lines: dict[int, list[_AnalyzeLine]]) -> None:
-    """后置 OCR 及失败恢复完成后清理正文 PUA，避免提前替换影响检测或紧排。"""
+    """后置 OCR 及失败恢复完成后清理正文 PUA 与残留非法控制字符，避免提前替换影响检测或紧排。"""
     for lines in block_lines.values():
         for line in lines:
             for span in line.spans:
                 if span.type == ContentType.TEXT:
-                    span.content = _replace_private_use_chars(span.content)
+                    span.content = _strip_disallowed_control_chars(_replace_private_use_chars(span.content))
 
 
 def _lines_to_block_content(lines: list[_AnalyzeLine], block_type: str) -> str:
     """将真实行折叠为统一 block content，保留目录/代码换行并处理自然语言跨行连接。"""
-    content_lines = [parts for line in lines if (parts := _line_content_parts(line))]
-    if not content_lines:
+    rendered_lines = [rendered for line in lines if (rendered := _render_line_content(line))]
+    if not rendered_lines:
         return ""
 
-    rendered_lines = [" ".join(content for _, content in parts) for parts in content_lines]
     if block_type == BlockType.INDEX or block_type in CODE_CONTENT_BLOCK_TYPES:
         return "\n".join(rendered_lines).strip()
 
@@ -588,6 +715,9 @@ def _fill_window_block_content_and_lines(
     *,
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None,
     page_snapshots: PageSnapshotCache | None = None,
+    pdf_bytes: bytes | None = None,
+    page_icon_replacements: list[dict[int, str]] | None = None,
+    page_offset: int = 0,
 ) -> list[list[dict[str, Any]]]:
     """按页完成 span 回填与行级元数据构造，返回不含页面级 sidecar 的 model list。"""
     page_counts = {
@@ -701,16 +831,38 @@ def _fill_window_block_content_and_lines(
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
             _split_adjacent_figure_captions(page_model_list, page_spans, page_size, page_text_geometry)
+            span_geometry = page_text_geometry
+            span_native_owner = native_text_owner
+            if page_text_geometry is not None and page_text_geometry.chars:
+                icon_reps = page_icon_replacements[page_idx] if page_icon_replacements is not None else {}
+                if not icon_reps and pdf_bytes is not None:
+                    icon_reps = build_page_icon_font_replacements(
+                        page_text_geometry.chars,
+                        pdf_bytes,
+                        page_offset + page_idx,
+                        np.asarray(page_pil_image),
+                        render_scale,
+                    )
+                    if page_icon_replacements is not None:
+                        page_icon_replacements[page_idx] = icon_reps
+                if icon_reps:
+                    patched_chars, _ = apply_icon_replacements_to_chars(
+                        page_text_geometry.chars,
+                        icon_reps,
+                        single_char_sentinels=False,
+                    )
+                    span_geometry = replace(page_text_geometry, chars=patched_chars)
+                    span_native_owner = None
             page_spans = _fill_native_pdf_text_spans(
                 pdf_page,
                 page_spans,
                 page_pil_image,
                 render_scale,
                 page_size,
-                page_text_geometry=page_text_geometry,
+                page_text_geometry=span_geometry,
                 detect_scripts=not use_shared_script_sidecar,
                 **({"unicode_map_errors": unicode_map_errors} if unicode_map_errors else {}),
-                **({"_native_text": native_text_owner} if native_text_owner is not None else {}),
+                **({"_native_text": span_native_owner} if span_native_owner is not None else {}),
             )
             # 后续只消费已物化证据；逐页释放 Rust owner，避免与窗口 Python 几何长期双份驻留。
             if page_snapshots is not None:
@@ -726,6 +878,7 @@ def _fill_window_block_content_and_lines(
             target_block_types,
         )
         if parse_mode == "txt":
+            _recover_rotated_native_text_blocks(page_model_list, block_lines, page_size, span_geometry)
             _recover_native_drop_caps(
                 page_model_list, block_lines, page_size, evidence.geometry, inline_math_regions + table_regions
             )

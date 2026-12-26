@@ -1096,10 +1096,10 @@ def run_gui_review_session(
     indices: list[int] | None = None,
     use_color: bool = True,
     fullscreen: bool = False,
-    candidates_path: Path = Path("experiment/benchpdf-hybrid/candidates_54.jsonl"),
-    capture_summary_path: Path = Path("experiment/benchpdf-hybrid/capture_summary.json"),
-    pdf_dir: Path = Path("experiment/benchpdf"),
-    full_page_dir: Path = Path("experiment/benchpdf-hybrid/review_full_pages"),
+    candidates_path: Path = Path("benchmark/work/review/benchpdf-hybrid/candidates_54.jsonl"),
+    capture_summary_path: Path = Path("benchmark/work/review/benchpdf-hybrid/capture_summary.json"),
+    pdf_dir: Path = Path("benchmark/work/review/benchpdf"),
+    full_page_dir: Path = Path("benchmark/work/review/benchpdf-hybrid/review_full_pages"),
     output_fn: Callable[[str], None] = print,
     render_full_page_fn: Callable[[int], str] | None = None,
     raw_write_fn: Callable[[str], None] | None = None,
@@ -1480,10 +1480,10 @@ def run_review_session(
     indices: list[int] | None = None,
     use_color: bool = True,
     fullscreen: bool = False,
-    candidates_path: Path = Path("experiment/benchpdf-hybrid/candidates_54.jsonl"),
-    capture_summary_path: Path = Path("experiment/benchpdf-hybrid/capture_summary.json"),
-    pdf_dir: Path = Path("experiment/benchpdf"),
-    full_page_dir: Path = Path("experiment/benchpdf-hybrid/review_full_pages"),
+    candidates_path: Path = Path("benchmark/work/review/benchpdf-hybrid/candidates_54.jsonl"),
+    capture_summary_path: Path = Path("benchmark/work/review/benchpdf-hybrid/capture_summary.json"),
+    pdf_dir: Path = Path("benchmark/work/review/benchpdf"),
+    full_page_dir: Path = Path("benchmark/work/review/benchpdf-hybrid/review_full_pages"),
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
     open_image_fn: Callable[[str], None] = _open_image_tk_fullscreen,
@@ -1693,6 +1693,10 @@ def prepare_review_items(
         raise FileNotFoundError(f"Candidates dataset missing or empty: {candidates_path}")
 
     items = join_silver_with_candidates(silver_rows, candidate_rows)
+    for item in items:
+        original = Path(str(item.get("image_path") or "").replace(chr(92), "/"))
+        if original.parent.name == "silver_54_crops":
+            item["image_path"] = str(silver_path.parent / "silver_54_crops" / original.name)
     disagreements_by_idx = extract_policy_disagreements(eval_json_path, items)
     for item in items:
         disagreements = disagreements_by_idx.get(int(item["case_index"]), {})
@@ -1707,43 +1711,43 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--silver",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/silver_54.jsonl"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/silver_54.jsonl"),
         help="Input LLM silver JSONL file.",
     )
     parser.add_argument(
         "--candidates",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/candidates_54.jsonl"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/candidates_54.jsonl"),
         help="Full candidates JSONL file providing complete text and layout cues.",
     )
     parser.add_argument(
         "--eval-json",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/silver_54_eval.json"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/silver_54_eval.json"),
         help="Optional policy evaluation JSON used to prioritize Tier 1 disagreements.",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/gold_54.jsonl"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/gold_54.jsonl"),
         help="Output gold JSONL file (resumable; never overwrites silver).",
     )
     parser.add_argument(
         "--capture-summary",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/capture_summary.json"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/capture_summary.json"),
         help="Capture summary JSON for on-demand full_page rendering.",
     )
     parser.add_argument(
         "--pdf-dir",
         type=Path,
-        default=Path("experiment/benchpdf"),
+        default=Path("benchmark/work/review/benchpdf"),
         help="Source PDF directory for on-demand full_page rendering.",
     )
     parser.add_argument(
         "--full-page-dir",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/review_full_pages"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/review_full_pages"),
         help="Directory for on-demand full_page PNGs.",
     )
     parser.add_argument(

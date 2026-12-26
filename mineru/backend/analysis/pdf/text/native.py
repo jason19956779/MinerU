@@ -8,6 +8,7 @@ import math
 import re
 import statistics
 import unicodedata
+from collections.abc import Sequence
 from typing import Any, Callable, cast
 
 import numpy as np
@@ -33,6 +34,11 @@ POST_OCR_FALLBACK_SCORE_KEY = "_post_ocr_fallback_score"
 POST_OCR_REASON_KEY = "_post_ocr_reason"
 POST_OCR_REASON_PRIVATE_USE_TEXT = "private_use_text"
 POST_OCR_REASON_UNICODE_MAP_ERROR = "unicode_map_error"
+POST_OCR_REASON_CONTROL_CHAR = "control_char"
+CONTROL_CHAR_FULL_REPLACE_RATIO = 0.15
+DISALLOWED_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]")
+_TRACKED_SINGLE_RUN_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
+_TRACKED_MONOSPACE_TOKENS = ("mono", "courier", "consolas", "menlo", "typewriter", "fixed")
 SPACING_DIACRITIC_MIN_OVERLAP_RATIO = 0.5
 _SPAN_FILL_BASELINE_TOLERANCE_DEGREES = 0.1
 _SPAN_FILL_BASELINE_MIN_ADVANCE = 0.001
@@ -168,22 +174,50 @@ def txt_spans_extract(
                     break
 
     """垂直的span框直接用line进行填充"""
+    vertical_need_ocr_spans: list[_AnalyzeSpan] = []
     if len(vertical_spans) > 0:
-        pdf_lines = [line for line in get_page_lines() if _is_supported_rotation(line["rotation"])]
-        for pdf_line in pdf_lines:
+        legacy_vertical_entries: list[tuple[_AnalyzeSpan, str, int | None]] = []
+        if isinstance(page_chars, list):
             for span in vertical_spans:
-                if calculate_overlap_area_in_bbox1_area_ratio(pdf_line["bbox"].bbox, span.bbox) > 0.5:
-                    line_chars = [char for part in pdf_line["spans"] for char in part.get("chars", [])]
-                    if line_chars and span.metadata.get("_native_tight_spacing", True):
-                        span.content += join_tight_text(line_chars, tight_bboxes=tight_bboxes, origins=origins)
-                    else:
-                        for pdf_span in pdf_line["spans"]:
-                            span.content += pdf_span["text"]
-                    break
+                rot_text, dominant_angle = _extract_rotated_vertical_span_text(span.bbox, page_chars)
+                if dominant_angle == 270 and rot_text:
+                    span.content = rot_text
+                    span.metadata["_vertical_writing_angle"] = 270
+                else:
+                    legacy_vertical_entries.append((span, rot_text, dominant_angle))
+        else:
+            legacy_vertical_entries = [(span, "", None) for span in vertical_spans]
 
-        for span in vertical_spans:
+        if legacy_vertical_entries:
+            legacy_vertical_spans = [entry[0] for entry in legacy_vertical_entries]
+            pdf_lines = [line for line in get_page_lines() if _is_supported_rotation(line["rotation"])]
+            for pdf_line in pdf_lines:
+                for span in legacy_vertical_spans:
+                    if calculate_overlap_area_in_bbox1_area_ratio(pdf_line["bbox"].bbox, span.bbox) > 0.5:
+                        line_chars = [char for part in pdf_line["spans"] for char in part.get("chars", [])]
+                        if line_chars and span.metadata.get("_native_tight_spacing", True):
+                            span.content += join_tight_text(line_chars, tight_bboxes=tight_bboxes, origins=origins)
+                        else:
+                            for pdf_span in pdf_line["spans"]:
+                                span.content += pdf_span["text"]
+                        break
+            for span, rot_text, dominant_angle in legacy_vertical_entries:
+                if not span.content and dominant_angle in (90, 270) and rot_text:
+                    span.content = rot_text
+                    span.metadata["_vertical_writing_angle"] = dominant_angle
+                elif span.content and dominant_angle in (90, 270):
+                    span.metadata["_vertical_writing_angle"] = dominant_angle
+
+        for span in list(vertical_spans):
             if len(span.content) == 0:
                 spans.remove(span)
+            else:
+                span.content = __replace_ligatures(__replace_unicode(span.content)).strip()
+                if span.content and DISALLOWED_CONTROL_CHAR_RE.search(span.content):
+                    span.metadata[POST_OCR_FALLBACK_CONTENT_KEY] = span.content
+                    span.metadata[POST_OCR_FALLBACK_SCORE_KEY] = span.score
+                    span.metadata[POST_OCR_REASON_KEY] = POST_OCR_REASON_CONTROL_CHAR
+                    vertical_need_ocr_spans.append(span)
 
     """水平的span框先用char填充，再用ocr填充空的span框"""
     new_spans = []
@@ -204,7 +238,129 @@ def txt_spans_extract(
         **({"_native_text": _native_text} if _native_text is not None else {}),
     )
 
-    return _prepare_post_ocr_spans(need_ocr_spans, spans, pil_img, scale)
+    return _prepare_post_ocr_spans(vertical_need_ocr_spans + need_ocr_spans, spans, pil_img, scale)
+
+
+def _extract_rotated_vertical_span_text(
+    span_bbox: BBox,
+    page_chars: Sequence[Any],
+) -> tuple[str, int | None]:
+    """重建 90/270 度旋转竖排 span 的正立文本与主导书写角度。"""
+    if not page_chars:
+        return "", None
+    x0, y0, x1, y1 = float(span_bbox[0]) - 1.0, float(span_bbox[1]) - 1.0, float(span_bbox[2]) + 1.0, float(span_bbox[3]) + 1.0
+    kept: list[tuple[int, float, float, float, float, str, bool, int]] = []
+    for fallback_idx, char_info in enumerate(page_chars):
+        render_mode = (
+            char_info.get("text_render_mode") if isinstance(char_info, dict) else getattr(char_info, "text_render_mode", None)
+        )
+        is_vis = (
+            char_info.get("text_is_visible") if isinstance(char_info, dict) else getattr(char_info, "text_is_visible", None)
+        )
+        if render_mode in (3, 7) or is_vis is False:
+            continue
+        raw_box = char_info.get("bbox") if isinstance(char_info, dict) else getattr(char_info, "bbox", None)
+        if hasattr(raw_box, "bbox"):
+            raw_box = raw_box.bbox
+        if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+            continue
+        bx0, by0, bx1, by1 = (float(v) for v in raw_box)
+        cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+        if not (x0 <= cx <= x1 and y0 <= cy <= y1):
+            continue
+        ch = str((char_info.get("char") if isinstance(char_info, dict) else getattr(char_info, "char", "")) or "")
+        if not ch:
+            continue
+        raw_ang = char_info.get("writing_angle") if isinstance(char_info, dict) else getattr(char_info, "writing_angle", None)
+        if raw_ang is None:
+            raw_ang = char_info.get("rotation") if isinstance(char_info, dict) else getattr(char_info, "rotation", 0.0)
+        snapped = (round(math.degrees(float(raw_ang or 0.0)) % 360.0 / 90.0) * 90) % 360
+        is_gen = bool(
+            char_info.get("is_generated") if isinstance(char_info, dict) else getattr(char_info, "is_generated", False)
+        )
+        raw_cidx = char_info.get("char_idx") if isinstance(char_info, dict) else getattr(char_info, "char_idx", None)
+        cidx = int(raw_cidx) if isinstance(raw_cidx, int) else fallback_idx
+        kept.append((cidx, bx0, by0, bx1, by1, ch, is_gen, snapped))
+
+    if not kept:
+        return "", None
+    non_space = [item for item in kept if not item[5].isspace() and item[5] not in ("\r", "\n")]
+    if not non_space:
+        return "", None
+    rot_270 = sum(1 for item in non_space if item[7] == 270)
+    rot_90 = sum(1 for item in non_space if item[7] == 90)
+    if (rot_270 + rot_90) / len(non_space) < 0.6:
+        return "", None
+
+    dominant_angle = 270 if rot_270 >= rot_90 else 90
+    kept.sort(key=lambda item: item[0])
+    space_after_cidx: set[int] = set()
+    prev_non_space_cidx: int | None = None
+    for cidx, _bx0, _by0, _bx1, _by1, ch, _is_gen, _ang in kept:
+        if ch in (" ", "\xa0"):
+            if prev_non_space_cidx is not None:
+                space_after_cidx.add(prev_non_space_cidx)
+        elif not ch.isspace():
+            prev_non_space_cidx = cidx
+
+    projected: list[tuple[int, float, float, float, float, str]] = []
+    for cidx, bx0, by0, bx1, by1, ch, _is_gen, snapped in kept:
+        if ch.isspace() or snapped != dominant_angle:
+            continue
+        if dominant_angle == 270:
+            u0, u1 = -by1, -by0
+            v0, v1 = bx0, bx1
+        else:
+            u0, u1 = by0, by1
+            v0, v1 = -bx1, -bx0
+        projected.append((cidx, u0, v0, u1, v1, ch))
+
+    if not projected:
+        return "", None
+    heights = sorted(max(0.1, item[4] - item[2]) for item in projected)
+    p90_h = heights[min(len(heights) - 1, int(0.90 * len(heights)))]
+    ref_h = max(4.0, p90_h)
+    projected.sort(key=lambda item: (item[2] + item[4]) / 2.0)
+
+    lines: list[list[tuple[int, float, float, float, float, str]]] = []
+    line_centers: list[float] = []
+    for item in projected:
+        vc = (item[2] + item[4]) / 2.0
+        if lines and abs(vc - line_centers[-1]) <= 0.55 * ref_h:
+            lines[-1].append(item)
+            line_centers[-1] = statistics.mean((p[2] + p[4]) / 2.0 for p in lines[-1])
+        else:
+            lines.append([item])
+            line_centers.append(vc)
+
+    lines.sort(key=lambda ln: min(p[2] for p in ln))
+    line_texts: list[str] = []
+    for ln in lines:
+        ln.sort(key=lambda p: p[1])
+        parts: list[str] = []
+        prev_p: tuple[int, float, float, float, float, str] | None = None
+        for cur_p in ln:
+            if prev_p is not None:
+                gap = cur_p[1] - prev_p[3]
+                has_space_char = prev_p[0] in space_after_cidx
+                is_tight_close_punct = cur_p[5] in ":;,.!?)]}"
+                if (has_space_char and gap > 0.08 * ref_h) or (not is_tight_close_punct and gap > 0.25 * ref_h):
+                    parts.append(" ")
+            parts.append(cur_p[5])
+            prev_p = cur_p
+        txt = "".join(parts).strip()
+        if txt:
+            line_texts.append(txt)
+
+    if not line_texts:
+        return "", None
+    joined = line_texts[0]
+    for nxt in line_texts[1:]:
+        if joined.endswith("-") and len(joined) >= 2 and joined[-2].isalpha() and nxt[:1].islower():
+            joined = joined[:-1] + nxt
+        else:
+            joined = f"{joined} {nxt}"
+    return __replace_ligatures(__replace_unicode(joined)).strip(), dominant_angle
 
 
 def _is_supported_rotation(rotation: float) -> bool:
@@ -813,14 +969,17 @@ def fill_char_in_spans(
     need_ocr_spans = []
     for span_index, span in enumerate(spans):
         should_post_ocr_map_error = False
+        span_chars_for_tracked_repair: list[Char] | None = None
         if native_contents is None:
-            private_use_signal = _get_private_use_text_signal(span.metadata["chars"])
+            saved_chars = span.metadata["chars"]
+            private_use_signal = _get_private_use_text_signal(saved_chars)
             should_post_ocr_private_use = _should_fallback_to_post_ocr_for_private_use_text(private_use_signal)
             if has_actionable_map_errors:
                 should_post_ocr_map_error = _should_post_ocr_map_errors(
-                    span.metadata["chars"], unicode_map_errors, int(private_use_signal["text_char_count"])
+                    saved_chars, unicode_map_errors, int(private_use_signal["text_char_count"])
                 )
             chars_to_content(span, tight_bboxes=tight_bboxes, origins=origins, detect_scripts=detect_scripts)
+            span_chars_for_tracked_repair = saved_chars
         else:
             text, pua_count, text_count, pua_run = native_contents[span_index]
             private_use_signal = {
@@ -834,12 +993,30 @@ def fill_char_in_spans(
             if text is not None:
                 span.content = text
             del span.metadata["chars"]
+        if (
+            span.metadata.get("_native_tight_spacing", True)
+            and span.content
+            and _looks_like_shattered_tracked_text(span.content)
+        ):
+            repair_chars = (
+                span_chars_for_tracked_repair
+                if span_chars_for_tracked_repair is not None
+                else _collect_span_chars_for_tracked_repair(span.bbox, all_chars, tight_bboxes)
+            )
+            repaired_tracked = _reconstruct_tracked_span_text(repair_chars, span.content)
+            if repaired_tracked is not None:
+                span.content = repaired_tracked
+        should_post_ocr_control_char = bool(span.content and DISALLOWED_CONTROL_CHAR_RE.search(span.content))
         # 有的span中虽然没有字但有一两个空的占位符，用宽高和content长度过滤
-        if (should_post_ocr_private_use or should_post_ocr_map_error) and span.content:
+        if (should_post_ocr_private_use or should_post_ocr_map_error or should_post_ocr_control_char) and span.content:
             span.metadata[POST_OCR_FALLBACK_CONTENT_KEY] = span.content
             span.metadata[POST_OCR_FALLBACK_SCORE_KEY] = span.score
             span.metadata[POST_OCR_REASON_KEY] = (
-                POST_OCR_REASON_PRIVATE_USE_TEXT if should_post_ocr_private_use else POST_OCR_REASON_UNICODE_MAP_ERROR
+                POST_OCR_REASON_PRIVATE_USE_TEXT
+                if should_post_ocr_private_use
+                else POST_OCR_REASON_UNICODE_MAP_ERROR
+                if should_post_ocr_map_error
+                else POST_OCR_REASON_CONTROL_CHAR
             )
             need_ocr_spans.append(span)
         elif len(span.content) * span.metadata["height"] < span.metadata["width"] * 0.5:
@@ -915,6 +1092,171 @@ def _is_private_use_char(char: str) -> bool:
 def _replace_private_use_chars(text: str) -> str:
     """仅在原生正文最终回填时逐个替换残留 PUA，保留已有空白和其他 Unicode 字符。"""
     return "".join(" " if _is_private_use_char(char) else char for char in text)
+
+
+def _strip_disallowed_control_chars(text: str) -> str:
+    """移除残留的非法 ASCII 控制字符与 U+FFFD，防止其漏入最终 Markdown。"""
+    return DISALLOWED_CONTROL_CHAR_RE.sub("", text)
+
+
+def _looks_like_shattered_tracked_text(text: str) -> bool:
+    """快速预筛疑似过度字距拆分或显式插空的小型大写文本 span。"""
+    if not text or "<sup>" in text or "<sub>" in text:
+        return False
+    if _TRACKED_SINGLE_RUN_RE.search(text) is not None:
+        return True
+    tokens = text.split()
+    if len(tokens) < 4:
+        return False
+    short_alpha = sum(1 for tok in tokens if len(tok) <= 3 and tok.isascii() and tok.isalpha())
+    single_alpha = sum(1 for tok in tokens if len(tok) == 1 and tok.isascii() and tok.isalpha())
+    return short_alpha >= 3 and single_alpha >= 1
+
+
+def _collect_span_chars_for_tracked_repair(
+    span_bbox: BBox,
+    all_chars: list[Char],
+    tight_bboxes: dict[int, BBox],
+) -> list[Char]:
+    """收集匹配 span_bbox 的非空白字符及其索引范围内的间隔空白字符。"""
+    matched_non_ws: list[Char] = []
+    for char in all_chars:
+        char_text = str(char.get("char", ""))
+        if not char_text or char_text.isspace():
+            continue
+        char_idx = _char_geometry_key(char)
+        tight_bbox = _coerce_finite_bbox(tight_bboxes.get(char_idx)) if char_idx is not None else None
+        loose_bbox = _coerce_finite_bbox(char.get("bbox"))
+        if any(
+            candidate is not None and calculate_char_in_span(candidate, span_bbox, char_text)
+            for candidate in (tight_bbox, loose_bbox)
+        ):
+            matched_non_ws.append(char)
+    if len(matched_non_ws) < 5:
+        return []
+    matched_indices = [idx for char in matched_non_ws if (idx := _char_geometry_key(char)) is not None]
+    if len(matched_indices) == len(matched_non_ws):
+        min_idx, max_idx = min(matched_indices), max(matched_indices)
+        matched_set = set(matched_indices)
+        collected: list[Char] = []
+        for char in all_chars:
+            char_idx = _char_geometry_key(char)
+            if char_idx is None:
+                continue
+            if char_idx in matched_set:
+                collected.append(char)
+            elif min_idx < char_idx < max_idx and str(char.get("char", "")).isspace():
+                collected.append(char)
+        collected.sort(key=lambda item: _char_geometry_key(item) or 0)
+        return collected
+    return matched_non_ws
+
+
+def _reconstruct_tracked_span_text(chars: list[Char], current_content: str) -> str | None:
+    """在严格字符守恒前提下重建均匀字距或插空的横向文本 span。"""
+    visible = [char for char in chars if str(char.get("char", "")) not in CONTROL_LINE_BREAK_CHARS and char.get("char")]
+    if not visible:
+        return None
+    non_ws = [(idx, char) for idx, char in enumerate(visible) if not str(char.get("char", "")).isspace()]
+    if len(non_ws) < 5:
+        return None
+    alpha_count = sum(
+        1
+        for _, char in non_ws
+        if len(str(char["char"])) == 1 and str(char["char"]).isalpha() and ord(str(char["char"])) < 0x3000
+    )
+    if alpha_count / len(non_ws) < 0.70:
+        return None
+    widths: list[float] = []
+    heights: list[float] = []
+    centers_y: list[float] = []
+    has_fixed_pitch_flag = False
+    for _, char in non_ws:
+        try:
+            angle = abs(float(char.get("writing_angle", 0.0))) % math.tau
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(angle) or (angle > 0.05 and abs(angle - math.tau) > 0.05):
+            return None
+        font = char.get("font") or {}
+        if int(font.get("flags", 0)) & 1:
+            has_fixed_pitch_flag = True
+        font_name = str(font.get("name", "")).lower()
+        if any(token in font_name for token in _TRACKED_MONOSPACE_TOKENS):
+            return None
+        bbox = _coerce_finite_bbox(char.get("bbox"))
+        if bbox is None or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+            return None
+        widths.append(bbox[2] - bbox[0])
+        heights.append(bbox[3] - bbox[1])
+        centers_y.append((bbox[1] + bbox[3]) / 2.0)
+    if not widths or not heights:
+        return None
+    med_w = statistics.median(widths)
+    med_h = statistics.median(heights)
+    if med_w <= 0 or med_h <= 0 or (max(centers_y) - min(centers_y)) > 0.6 * med_h:
+        return None
+    if has_fixed_pitch_flag and (max(widths) - min(widths)) <= 0.02 * med_w:
+        return None
+
+    pair_info: list[tuple[int, int, Char, str, float]] = []
+    all_non_exp_gaps: list[float] = []
+    for k in range(len(non_ws) - 1):
+        i1, c1 = non_ws[k]
+        i2, c2 = non_ws[k + 1]
+        between = visible[i1 + 1 : i2]
+        if not between:
+            sp_kind = "none"
+        elif all(bool(item.get("is_generated")) for item in between):
+            sp_kind = "gen"
+        else:
+            sp_kind = "explicit"
+        d_loose = float(c2["bbox"][0]) - float(c1["bbox"][2])
+        pair_info.append((i1, i2, c2, sp_kind, d_loose))
+        if sp_kind != "explicit":
+            all_non_exp_gaps.append(d_loose)
+
+    candidate: str | None = None
+    if len(all_non_exp_gaps) >= 4:
+        p50 = statistics.median(all_non_exp_gaps)
+        tracked_frac = sum(1 for gap in all_non_exp_gaps if gap >= 0.12 * med_w) / len(all_non_exp_gaps)
+        if p50 >= 0.16 * med_w and tracked_frac >= 0.65:
+            sorted_pos_gaps = sorted(gap for gap in all_non_exp_gaps if gap > 0)
+            thresh = p50 * 1.70
+            for g1, g2 in zip(sorted_pos_gaps, sorted_pos_gaps[1:]):
+                if g1 >= 0.8 * p50 and g2 / max(g1, 0.1) >= 1.55 and g2 >= 1.55 * p50:
+                    thresh = (g1 + g2) / 2.0
+                    break
+            parts = [str(non_ws[0][1]["char"])]
+            for _i1, _i2, c2, sp_kind, d_loose in pair_info:
+                if sp_kind == "explicit" or d_loose > thresh:
+                    parts.append(" ")
+                parts.append(str(c2["char"]))
+            candidate = "".join(parts)
+
+    if (
+        candidate is None
+        and all(sp_kind == "explicit" for _, _, _, sp_kind, _ in pair_info)
+        and all(len(str(char["char"])) == 1 and str(char["char"]).isalpha() for _, char in non_ws)
+    ):
+        letters = "".join(str(char["char"]) for _, char in non_ws)
+        if letters.isupper() or letters.islower():
+            parts = [str(non_ws[0][1]["char"])]
+            for i1, i2, c2, _sp_kind, _d_loose in pair_info:
+                between = visible[i1 + 1 : i2]
+                if len(between) >= 2 or any(str(item.get("char", "")) == "\xa0" for item in between):
+                    parts.append(" ")
+                parts.append(str(c2["char"]))
+            candidate = "".join(parts)
+
+    if candidate is None:
+        return None
+    cleaned = __replace_ligatures(__replace_unicode(candidate)).strip()
+    if "".join(cleaned.split()) != "".join(current_content.split()):
+        return None
+    if len(cleaned.split()) >= len(current_content.split()):
+        return None
+    return cleaned
 
 
 def _get_private_use_text_signal(chars: list[Char]) -> dict[str, float | int]:

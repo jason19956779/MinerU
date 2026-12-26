@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import re
 import sys
@@ -12,23 +11,6 @@ from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
 from typing import Any
-
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-_DOCVORTEX_ROOT = _REPO_ROOT.parent / "DocVortex"
-
-
-def _load_compare_pdf_pipeline() -> Any:
-    """Load MinerU/tools/compare_pdf_pipeline.py explicitly without DocVortex/tools shadowing."""
-    docvortex_str = str(_DOCVORTEX_ROOT)
-    if _DOCVORTEX_ROOT.is_dir() and docvortex_str not in sys.path:
-        sys.path.append(docvortex_str)
-    module_path = Path(__file__).resolve().parent / "compare_pdf_pipeline.py"
-    spec = importlib.util.spec_from_file_location("_mineru_compare_pdf_pipeline", module_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to load compare_pdf_pipeline from {module_path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _slug_for_pdf(pdf_path: Path, digest: str) -> str:
@@ -77,14 +59,13 @@ def capture_corpus(
     """Capture Hybrid (candidate) ModelJson captures reusing warm local ONNX + VLM models."""
     from docvortex.schema import ModelJson
 
+    from mineru.backend.analysis.pdf.hybrid_candidate import _process_single_hybrid_page
     from mineru.backend.analysis.pdf.normalization import _normalize_pdf_model_list
     from mineru.backend.analysis.pdf.pipeline import _close_analysis, _PDFAnalysis, _prepare_analysis
-    from mineru.backend.analysis.pdf.window import _ProcessingWindow
     from mineru.config import get_config
     from mineru.model.runtime.ownership import runtime_document_scope
     from mineru.model.vlm.runtime import shutdown_cached_models
 
-    compare_mod = _load_compare_pdf_pipeline()
     config = get_config().model.vlm
     if config.server_url:
         raise ValueError("Local VLM required (model.vlm.server_url must be empty)")
@@ -133,15 +114,17 @@ def capture_corpus(
                             raise ValueError(f"No valid pages in {requested_pages} for page_count={page_count}")
                         meta_record["pages"] = [i + 1 for i in indices]
                         pages: list[list[dict[str, Any]]] = []
-                        for pos, page_idx in enumerate(indices):
-                            window = _ProcessingWindow(pos, len(indices), page_idx, page_idx)
-                            trace_row: dict[str, Any] = {"page": page_idx + 1}
-                            (page_blocks,) = compare_mod._candidate(
-                                state,
+                        assert state.hybrid_model is not None and state.predictor is not None
+                        for page_idx in indices:
+                            page_blocks = _process_single_hybrid_page(
                                 data,
-                                window,
-                                trace_row,
+                                state.document,
+                                page_idx,
+                                page_count,
+                                parse_mode=state.parse_mode,
                                 image_analysis=enable_image_analysis,
+                                hybrid_model=state.hybrid_model,
+                                vlm_predictor=state.predictor,
                             )
                             pages.append(page_blocks)
                         _normalize_pdf_model_list(pages)

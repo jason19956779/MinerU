@@ -6,9 +6,12 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass
+import os
+import re
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, get_lines_from_chars
 from docvortex.geometry import normalize_to_int_bbox
 from tqdm import tqdm
 
@@ -25,6 +28,7 @@ from .constants import (
 )
 from .images import crop_img
 from .model_inputs import _bbox_to_pixel_bbox, _normalize_medium_content
+from .snapshots import PageSnapshotCache, get_page_snapshot_entry
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
@@ -141,6 +145,222 @@ def _append_ocr_det_result(
         crop.bgr_image,
     )
     crop.page_ocr_res_list.extend(ocr_result_list)
+
+
+def _native_ocr_det_bypass_enabled() -> bool:
+    """判断纯净原生 TXT 块跳过 CPU ocr_det 的环境变量开关是否启用。"""
+    raw = os.getenv("MINERU_NATIVE_OCR_DET_BYPASS")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _char_rotation_deg(char_info: Any) -> float:
+    """提取字符书写方向或旋转角度的绝对值。"""
+    raw_w = char_info.get("writing_angle") if isinstance(char_info, dict) else getattr(char_info, "writing_angle", None)
+    raw_r = char_info.get("rotation") if isinstance(char_info, dict) else getattr(char_info, "rotation", None)
+    if raw_w is not None and float(raw_w or 0.0) != 0.0:
+        return abs(float(raw_w))
+    return abs(float(raw_r or 0.0))
+
+
+def _boxes_intersect(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    """判断两个矩形框是否存在正面积交集。"""
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+_TRACKED_SINGLE_RUN_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
+
+
+def _has_tracked_smallcaps_risk(clipped_lines: list[tuple[float, float, float, float, str]]) -> bool:
+    """判断块内裁剪文本行或其同行相邻片段是否含疑似拆分的小型大写序列。"""
+    for _ix0, _iy0, _ix1, _iy1, line_text in clipped_lines:
+        if _TRACKED_SINGLE_RUN_RE.search(line_text) is not None:
+            return True
+
+    if len(clipped_lines) < 2:
+        return False
+
+    for i, (ax0, ay0, ax1, ay1, atext) in enumerate(clipped_lines):
+        acy = (ay0 + ay1) / 2.0
+        ah = ay1 - ay0
+        row = [(ax0, ay0, ax1, ay1, atext)]
+        for j, (bx0, by0, bx1, by1, btext) in enumerate(clipped_lines):
+            if i == j:
+                continue
+            bcy = (by0 + by1) / 2.0
+            bh = by1 - by0
+            if abs(acy - bcy) <= 0.5 * max(ah, bh):
+                row.append((bx0, by0, bx1, by1, btext))
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda item: item[0])
+        run_parts = [row[0][4].strip()]
+        prev = row[0]
+        for curr in row[1:]:
+            ref_h = max(prev[3] - prev[1], curr[3] - curr[1], 1.0)
+            if curr[0] - prev[2] <= 3.0 * ref_h:
+                run_parts.append(curr[4].strip())
+            else:
+                if _TRACKED_SINGLE_RUN_RE.search(" ".join(p for p in run_parts if p)) is not None:
+                    return True
+                run_parts = [curr[4].strip()]
+            prev = curr
+        if _TRACKED_SINGLE_RUN_RE.search(" ".join(p for p in run_parts if p)) is not None:
+            return True
+    return False
+
+
+def _partition_native_txt_ocr_det_blocks(
+    model_list: list[list[dict[str, Any]]],
+    mfd_res: list[list[dict[str, Any]]],
+    ocr_det_type: set[str],
+    *,
+    images_list: list[dict[str, Any]],
+    pdf_pages: list[PDFPage],
+    page_text_geometries: list[PDFPageTextGeometry | None] | None = None,
+    page_snapshots: PageSnapshotCache | None = None,
+) -> tuple[list[list[dict[str, Any]]], list[list[dict[str, Any]]]]:
+    """对无公式且无旋转字符的纯净正立原生 TXT 块跳过 CPU ocr_det。"""
+    if not _native_ocr_det_bypass_enabled():
+        return model_list, [[] for _ in model_list]
+
+    filtered_model_list: list[list[dict[str, Any]]] = []
+    native_ocr_res_list: list[list[dict[str, Any]]] = []
+
+    for page_idx, (page_blocks, page_mfd, image_dict, pdf_page) in enumerate(
+        zip(model_list, mfd_res, images_list, pdf_pages, strict=True)
+    ):
+        page_native: list[dict[str, Any]] = []
+        raw_size = getattr(pdf_page, "size", None)
+        render_scale = float(image_dict.get("scale", 0) or 0)
+        pil_img = image_dict.get("img_pil")
+        if pil_img is None or render_scale <= 0 or not isinstance(raw_size, (list, tuple)) or len(raw_size) != 2:
+            filtered_model_list.append(page_blocks)
+            native_ocr_res_list.append(page_native)
+            continue
+
+        page_w, page_h = float(raw_size[0]), float(raw_size[1])
+        img_w, img_h = pil_img.size
+        if page_w <= 0 or page_h <= 0 or img_w <= 0 or img_h <= 0:
+            filtered_model_list.append(page_blocks)
+            native_ocr_res_list.append(page_native)
+            continue
+
+        # Read-only lookup: never mutate caller page_text_geometries list.
+        geometry: PDFPageTextGeometry | None = None
+        if page_text_geometries is not None and page_idx < len(page_text_geometries):
+            geometry = page_text_geometries[page_idx]
+        if geometry is None:
+            snapshot_entry = get_page_snapshot_entry(page_snapshots, page_idx, pdf_page)
+            if snapshot_entry is not None:
+                geometry = snapshot_entry.get_full_snapshot(pdf_page).text_geometry
+            elif callable(getattr(pdf_page, "get_chars_with_geometry", None)):
+                geometry = pdf_page.get_chars_with_geometry()
+        if geometry is None or not geometry.chars:
+            filtered_model_list.append(page_blocks)
+            native_ocr_res_list.append(page_native)
+            continue
+
+        mfd_pixel_boxes: list[tuple[float, float, float, float]] = []
+        for item in page_mfd:
+            raw_box = item.get("bbox")
+            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
+                mfd_pixel_boxes.append(tuple(float(v) for v in raw_box))
+
+        pdf_lines = get_lines_from_chars(geometry.chars)
+        parsed_lines: list[tuple[float, float, float, float, str]] = []
+        for pdf_line in pdf_lines:
+            rb = pdf_line.get("bbox")
+            rb = getattr(rb, "bbox", rb)
+            if not isinstance(rb, (list, tuple)) or len(rb) != 4:
+                continue
+            lx0, ly0, lx1, ly1 = (float(v) for v in rb)
+            if lx1 > lx0 and ly1 > ly0:
+                line_text = "".join(str(part.get("text", "") or "") for part in pdf_line.get("spans", []))
+                parsed_lines.append((lx0, ly0, lx1, ly1, line_text))
+
+        vis_chars: list[tuple[float, float, float]] = []
+        for ch_info in geometry.chars:
+            rm = ch_info.get("text_render_mode") if isinstance(ch_info, dict) else getattr(ch_info, "text_render_mode", None)
+            is_vis = ch_info.get("text_is_visible") if isinstance(ch_info, dict) else getattr(ch_info, "text_is_visible", None)
+            if rm in (3, 7) or is_vis is False:
+                continue
+            ch = str((ch_info.get("char") if isinstance(ch_info, dict) else getattr(ch_info, "char", "")) or "")
+            if not ch or ch.isspace():
+                continue
+            rb = ch_info.get("bbox") if isinstance(ch_info, dict) else getattr(ch_info, "bbox", None)
+            if hasattr(rb, "bbox"):
+                rb = rb.bbox
+            if not isinstance(rb, (list, tuple)) or len(rb) != 4:
+                continue
+            cx = (float(rb[0]) + float(rb[2])) / 2.0
+            cy = (float(rb[1]) + float(rb[3])) / 2.0
+            vis_chars.append((cx, cy, _char_rotation_deg(ch_info)))
+
+        remaining_blocks: list[dict[str, Any]] = []
+        for block in page_blocks:
+            btype = block.get("type")
+            if btype not in ocr_det_type:
+                remaining_blocks.append(block)
+                continue
+            if btype == BlockType.CODE or int(block.get("angle") or 0) != 0:
+                remaining_blocks.append(block)
+                continue
+            raw_bbox = block.get("bbox")
+            if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+                remaining_blocks.append(block)
+                continue
+            ub = tuple(float(v) for v in raw_bbox)
+            if ub[2] <= ub[0] or ub[3] <= ub[1]:
+                remaining_blocks.append(block)
+                continue
+            pbox = (ub[0] * img_w, ub[1] * img_h, ub[2] * img_w, ub[3] * img_h)
+            if any(_boxes_intersect(pbox, mbox) for mbox in mfd_pixel_boxes):
+                remaining_blocks.append(block)
+                continue
+
+            bx0, by0, bx1, by1 = ub[0] * page_w, ub[1] * page_h, ub[2] * page_w, ub[3] * page_h
+            block_chars = [(cx, cy, rot) for cx, cy, rot in vis_chars if bx0 <= cx <= bx1 and by0 <= cy <= by1]
+            if not block_chars or any(rot > 0.1 for _, _, rot in block_chars):
+                remaining_blocks.append(block)
+                continue
+
+            clipped: list[tuple[float, float, float, float, str]] = []
+            for lx0, ly0, lx1, ly1, line_text in parsed_lines:
+                ix0, iy0 = max(lx0, bx0), max(ly0, by0)
+                ix1, iy1 = min(lx1, bx1), min(ly1, by1)
+                if ix1 > ix0 and iy1 > iy0 and (iy1 - iy0) >= 0.35 * (ly1 - ly0):
+                    clipped.append((ix0, iy0, ix1, iy1, line_text))
+            if not clipped:
+                remaining_blocks.append(block)
+                continue
+
+            if _has_tracked_smallcaps_risk(clipped):
+                remaining_blocks.append(block)
+                continue
+
+            covered = sum(1 for cx, cy, _ in block_chars if any(c[0] <= cx <= c[2] and c[1] <= cy <= c[3] for c in clipped))
+            if covered / len(block_chars) < 0.95:
+                remaining_blocks.append(block)
+                continue
+
+            for ix0, iy0, ix1, iy1, _line_text in clipped:
+                px0, py0 = ix0 * render_scale, iy0 * render_scale
+                px1, py1 = ix1 * render_scale, iy1 * render_scale
+                page_native.append(
+                    {
+                        "bbox": [px0, py0, px1, py1],
+                        "poly": [px0, py0, px1, py0, px1, py1, px0, py1],
+                        "text": "",
+                        "score": 1.0,
+                    }
+                )
+
+        filtered_model_list.append(remaining_blocks)
+        native_ocr_res_list.append(page_native)
+
+    return filtered_model_list, native_ocr_res_list
 
 
 def _ocr_det(

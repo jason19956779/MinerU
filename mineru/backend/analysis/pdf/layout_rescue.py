@@ -30,7 +30,7 @@ OCR_CROP_PADDING_PX = 6
 
 
 def _overlap_ratios(a: Sequence[float], b: Sequence[float]) -> tuple[float, float]:
-    """Return (inter/area(a), inter/area(b)) for two [x0, y0, x1, y1] boxes."""
+    """计算两个 [x0, y0, x1, y1] 框的交集占各自面积的比例。"""
     ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
     ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
     if ix1 <= ix0 or iy1 <= iy0:
@@ -42,7 +42,7 @@ def _overlap_ratios(a: Sequence[float], b: Sequence[float]) -> tuple[float, floa
 
 
 def _box_iou(a: Sequence[float], b: Sequence[float]) -> float:
-    """Return intersection-over-union for two [x0, y0, x1, y1] boxes."""
+    """计算两个 [x0, y0, x1, y1] 矩形框的交并比。"""
     ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
     ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
     if ix1 <= ix0 or iy1 <= iy0:
@@ -55,7 +55,7 @@ def _box_iou(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def _char_bbox_tuple(char: dict[str, Any]) -> tuple[float, float, float, float] | None:
-    """Extract a 4-float bbox from a PDFDocument char record."""
+    """从 PDFDocument 字符记录中提取四元浮点边界框。"""
     raw = char.get("bbox")
     if hasattr(raw, "bbox"):
         raw = raw.bbox
@@ -72,7 +72,7 @@ def _collect_uncovered_native_chars(
     page_size: tuple[float, float],
     kept_boxes: Sequence[Sequence[float]],
 ) -> list[tuple[float, float, str]]:
-    """Collect visible non-whitespace native PDF chars whose centers fall outside all kept boxes."""
+    """收集中心点落在所有已保留框之外的可见非空白原生 PDF 字符。"""
     page_w, page_h = float(page_size[0]), float(page_size[1])
     if page_w <= 0.0 or page_h <= 0.0:
         return []
@@ -102,7 +102,7 @@ def _extract_borderline_text_candidates(
     text_threshold: float,
     min_score: float = MIN_BORDERLINE_TEXT_SCORE,
 ) -> list[dict[str, Any]]:
-    """Select non-overlapping borderline `text` boxes dropped just below the layout threshold."""
+    """筛选低于版面阈值但无重叠的边界正文候选框。"""
     img_w, img_h = float(image_size[0]), float(image_size[1])
     if img_w <= 0.0 or img_h <= 0.0 or len(raw_preds) == 0:
         return []
@@ -144,7 +144,7 @@ def _corroborate_txt(
     cand_bbox: Sequence[float],
     uncovered_chars: Sequence[tuple[float, float, str]],
 ) -> tuple[bool, dict[str, Any]]:
-    """Check whether uncovered visible PDF chars independently confirm text inside a candidate box."""
+    """校验未覆盖的可见原生字符是否足以印证候选框内存在正文。"""
     x0, y0, x1, y1 = cand_bbox
     xs: list[float] = []
     preview_chars: list[str] = []
@@ -164,7 +164,7 @@ def _corroborate_txt(
 
 
 def _extract_det_polygons(raw_result: Any) -> list[Any]:
-    """Normalize PPOCR det output across [[poly, ...]], [poly, ...], and [None]."""
+    """统一归一化 PPOCR 检测输出的多边形列表结构。"""
     if not raw_result:
         return []
     first = raw_result[0]
@@ -184,7 +184,7 @@ def _corroborate_ocr(
     np_image_rgb: np.ndarray,
     ocr_model: Any,
 ) -> tuple[bool, dict[str, Any]]:
-    """Run PP-OCR det strictly on the borderline candidate crop to confirm text lines exist."""
+    """仅对边界候选框裁剪图运行 PP-OCR 检测以确认存在有效文本行。"""
     import numpy as np
 
     if ocr_model is None:
@@ -234,7 +234,7 @@ def _corroborate_ocr(
 
 
 def insert_block_in_reading_order(blocks: list[dict[str, Any]], new_block: dict[str, Any]) -> int:
-    """Insert a rescued block spatially using same-column vertical order rather than noisy low-conf ord."""
+    """按同栏垂直位置将召回的正文块插入阅读顺序列表。"""
     cand_box = new_block["bbox"]
     cx0, cy0, cx1, cy1 = cand_box
     cand_w = max(1e-9, cx1 - cx0)
@@ -280,7 +280,7 @@ def insert_block_in_reading_order(blocks: list[dict[str, Any]], new_block: dict[
 
 
 def _raw_onnx_predictions(layout_model: Any, pil_image: Any) -> np.ndarray | None:
-    """Inspect pre-threshold ONNX layout detections for borderline text boxes."""
+    """读取 ONNX 版面模型阈值过滤前的原始检测输出。"""
     import numpy as np
 
     session = getattr(layout_model, "session", None)
@@ -323,8 +323,11 @@ def rescue_borderline_text_blocks(
     vl_blocks: list[dict[str, Any]],
     high_vlm_blocks: list[dict[str, Any]],
     accepted_native_tables: list[dict[str, Any]],
+    raw_preds: np.ndarray | None = None,
+    page_chars: Sequence[dict[str, Any]] | None = None,
+    page_size: tuple[float, float] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Promote non-overlapping borderline `text` detections confirmed by independent page evidence."""
+    """提升经独立页面证据确认的无重叠边界正文检测框。"""
     kept_boxes = [
         [float(v) for v in block["bbox"]]
         for block in vl_blocks
@@ -333,15 +336,18 @@ def rescue_borderline_text_blocks(
 
     uncovered_chars: list[tuple[float, float, str]] = []
     if mode == "txt":
+        resolved_chars = page_chars if page_chars is not None else document.get_page_chars(page_idx)
+        resolved_size = page_size if page_size is not None else document.page_size(page_idx)
         uncovered_chars = _collect_uncovered_native_chars(
-            document.get_page_chars(page_idx),
-            document.page_size(page_idx),
+            resolved_chars,
+            resolved_size,
             kept_boxes,
         )
         if len(uncovered_chars) < MIN_TXT_UNCOVERED_CHARS:
             return high_vlm_blocks, accepted_native_tables, []
 
-    raw_preds = _raw_onnx_predictions(layout_model, pil_image)
+    if raw_preds is None:
+        raw_preds = _raw_onnx_predictions(layout_model, pil_image)
     if raw_preds is None or len(raw_preds) == 0:
         return high_vlm_blocks, accepted_native_tables, []
 

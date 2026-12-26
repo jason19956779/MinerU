@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
-from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,7 +11,6 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageDraw, ImageFont
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_DOCVORTEX_ROOT = _REPO_ROOT.parent / "DocVortex"
 
 RenderMode = Literal["full_page", "seam_crop", "none"]
 
@@ -40,13 +37,6 @@ _NEUTRAL_FIELDS: tuple[str, ...] = (
 )
 
 
-def _ensure_docvortex_tools_on_path() -> None:
-    """Ensure DocVortex repo root is importable for tools.replay_pdf_roles."""
-    docvortex_str = str(_DOCVORTEX_ROOT)
-    if _DOCVORTEX_ROOT.is_dir() and docvortex_str not in sys.path:
-        sys.path.append(docvortex_str)
-
-
 def _parse_block_ref(ref: str) -> tuple[int, int]:
     """Parse a '<page_idx>/<block_idx>' reference into a tuple of ints."""
     page_str, block_str = ref.split("/", maxsplit=1)
@@ -70,27 +60,16 @@ def _cap_next_text(text: str, limit: int = 1000) -> str:
 def _load_reconstructed_pages(
     model_json_path: Path,
 ) -> tuple[dict[tuple[int, int], dict[str, Any]], dict[int, list[dict[str, Any]]]]:
-    """Load a captured ModelJson and reconstruct pre-merge repaired pages."""
-    _ensure_docvortex_tools_on_path()
-    from docvortex.postprocess import pages as pipeline
+    """Reconstruct the disabled-resolver geometry used to extract paragraph candidates."""
+    from docvortex.postprocess.hybrid import project_hybrid_middle_json
     from docvortex.schema import ModelJson
-    from tools.replay_pdf_roles import _decide, _profile, _project
 
-    raw_model = json.loads(model_json_path.read_text(encoding="utf-8"))
-    cleaned = dict(raw_model)
-    cleaned["extensions"] = {}
-    model = ModelJson.model_validate(cleaned)
-
-    with pipeline._code_language_model_scope():
-        pages = [
-            pipeline._blocks_to_raw_page_info(deepcopy(blocks), page_idx=idx, use_bbox=True)
-            for blocks, idx in zip(model.pages, model.resolved_page_indices, strict=True)
-        ]
-    profile = _profile(pages)
-    pipeline.repair_pdf_layout(pages)
-    for page in pages:
-        choices = _decide(page, profile["body_pitch"])
-        _project(page, choices)
+    raw = json.loads(model_json_path.read_bytes())
+    raw["extensions"] = {}
+    middle, report = project_hybrid_middle_json(ModelJson.model_validate(raw), resolver_mode="disabled")
+    if report.get("tagged_fallback"):
+        raise ValueError("Tagged captures cannot be aligned with paragraph review cases")
+    pages = [page.model_dump(mode="json") for page in middle.pages]
 
     block_by_id: dict[tuple[int, int], dict[str, Any]] = {}
     page_blocks_by_idx: dict[int, list[dict[str, Any]]] = {}
@@ -348,7 +327,9 @@ def prepare_inputs(
             }
 
             if render_mode != "none":
-                model_path = Path(str(row["source_file"]))
+                model_path = Path(str(row["source_file"]).replace(chr(92), "/"))
+                if model_path == Path("experiment/benchpdf-hybrid") / slug / "model.json":
+                    model_path = (candidates_path.parent / slug / "model.json").resolve()
                 if not model_path.is_absolute():
                     model_path = (_REPO_ROOT / model_path).resolve()
                 if slug not in reconstructed_cache:
@@ -356,6 +337,12 @@ def prepare_inputs(
                 block_by_id, page_blocks_by_idx = reconstructed_cache[slug]
 
                 if slug not in pdf_doc_cache:
+                    # A later partial capture can replace the summary. Recover the original PDF by capture identity.
+                    if slug not in pdf_by_slug:
+                        meta = json.loads(model_path.with_name("capture_meta.json").read_bytes())
+                        if meta["slug"] != slug or Path(meta["source_pdf"]).name != meta["source_pdf"]:
+                            raise ValueError(f"Wrong capture for {slug}")
+                        pdf_by_slug[slug] = pdf_dir / meta["source_pdf"]
                     pdf_path = pdf_by_slug[slug]
                     if not pdf_path.is_file():
                         raise FileNotFoundError(f"Source PDF missing for slug {slug}: {pdf_path}")
@@ -410,19 +397,19 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--candidates",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/candidates_54.jsonl"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/candidates_54.jsonl"),
         help="Input candidates JSONL path.",
     )
     parser.add_argument(
         "--capture-summary",
         type=Path,
-        default=Path("experiment/benchpdf-hybrid/capture_summary.json"),
+        default=Path("benchmark/work/review/benchpdf-hybrid/capture_summary.json"),
         help="Capture summary JSON mapping slug to source PDF.",
     )
     parser.add_argument(
         "--pdf-dir",
         type=Path,
-        default=Path("experiment/benchpdf"),
+        default=Path("benchmark/work/review/benchpdf"),
         help="Directory holding source PDF files.",
     )
     parser.add_argument(

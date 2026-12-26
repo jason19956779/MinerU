@@ -142,7 +142,7 @@ def _local_capture_suite() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     models: dict[str, Any] = {}
     gold: list[dict[str, Any]] = []
 
-    paper_path = _REPO_ROOT / "experiment" / "paper-boundaries-2-7" / "model.json"
+    paper_path = _REPO_ROOT / "benchmark/archive/legacy/paper-boundaries-2-7" / "model.json"
     if paper_path.is_file():
         models[str(paper_path)] = _prepare_model_for_project(json.loads(paper_path.read_text(encoding="utf-8")))
         gold.extend(
@@ -167,7 +167,7 @@ def _local_capture_suite() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         )
 
     for sci_sub in ("sci-candidate-txt", "sci-candidate-ocr"):
-        sci_path = _REPO_ROOT / "experiment" / "pipeline-f2" / sci_sub / "model.json"
+        sci_path = _REPO_ROOT / "benchmark/archive/legacy/pipeline-f2" / sci_sub / "model.json"
         if sci_path.is_file():
             models[str(sci_path)] = _prepare_model_for_project(json.loads(sci_path.read_text(encoding="utf-8")))
             gold.extend(
@@ -332,35 +332,46 @@ def _evaluate_policy(
             page_containers=page_containers,
         )
         stage1b = report.get("stage1b_roles") or {}
-        stage1b_reclassified += len(stage1b.get("reclassified", [])) + len(stage1b.get("visual_labels", []))
-        removed_ids = {entry["id"] for entry in stage1b.get("reclassified", [])} | set(
+        isolated_items = list(stage1b.get("isolated", []))
+        stage1b_reclassified += len(stage1b.get("reclassified", [])) + len(isolated_items) + len(
             stage1b.get("visual_labels", [])
+        )
+        removed_ids = (
+            {entry["id"] for entry in stage1b.get("reclassified", [])}
+            | {entry["id"] for entry in isolated_items}
+            | set(stage1b.get("visual_labels", []))
         )
         cand_map = {row["key"]: row["candidate"] for row in report["paragraph_links"]["candidates"]}
         for page in middle.pages:
             for block in page.blocks:
-                if block.type == "text" and block.continues_prev is True:
-                    key = f"{page.page_idx}/{block.index}"
+                if block.type != "text":
+                    continue
+                key = f"{page.page_idx}/{block.index}"
+                cand: str | None = None
+                if block.continues_prev is True:
                     cand = cand_map.get(key)
-                    if cand is not None:
-                        predictions[(source_id, key, cand)] = True
-                        if (source_id, key, cand) not in gold_triples:
-                            for old_neg in gold_neg_by_block.get((source_id, key), []) + gold_neg_by_block.get(
-                                (source_id, cand), []
-                            ):
-                                if str(old_neg["candidate"]) in removed_ids or str(old_neg["key"]) in removed_ids:
-                                    rkey = (source_id, key, cand)
-                                    if rkey not in seen_restored:
-                                        seen_restored.add(rkey)
-                                        restored_body_links.append(
-                                            {
-                                                "source_file": source_id,
-                                                "slug": old_neg.get("slug"),
-                                                "key": key,
-                                                "old_leaked_pair": f"{old_neg['candidate']}->{old_neg['key']}",
-                                                "restored_candidate": cand,
-                                            }
-                                        )
+                elif getattr(block, "continues_from", None) is not None:
+                    target = block.continues_from
+                    cand = f"{target.page_idx}/{target.block_index}"
+                if cand is not None:
+                    predictions[(source_id, key, cand)] = True
+                    if (source_id, key, cand) not in gold_triples:
+                        for old_neg in gold_neg_by_block.get((source_id, key), []) + gold_neg_by_block.get(
+                            (source_id, cand), []
+                        ):
+                            if str(old_neg["candidate"]) in removed_ids or str(old_neg["key"]) in removed_ids:
+                                rkey = (source_id, key, cand)
+                                if rkey not in seen_restored:
+                                    seen_restored.add(rkey)
+                                    restored_body_links.append(
+                                        {
+                                            "source_file": source_id,
+                                            "slug": old_neg.get("slug"),
+                                            "key": key,
+                                            "old_leaked_pair": f"{old_neg['candidate']}->{old_neg['key']}",
+                                            "restored_candidate": cand,
+                                        }
+                                    )
 
     metrics = compute_metrics(gold, predictions, latencies_ms)
     metrics["stage1b_reclassified"] = stage1b_reclassified
@@ -418,7 +429,10 @@ def main() -> None:
         for row in gold_rows:
             src = str(row["source_file"])
             if src not in models:
-                models[src] = _prepare_model_for_project(json.loads(Path(src).read_text(encoding="utf-8")))
+                path = Path(src.replace(chr(92), "/"))
+                if path.parent.parent == Path("experiment/benchpdf-hybrid"):
+                    path = args.gold.parent / path.parent.name / path.name
+                models[src] = _prepare_model_for_project(json.loads(path.read_bytes()))
 
     containers_by_source = _load_page_containers(
         gold,

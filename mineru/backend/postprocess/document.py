@@ -17,6 +17,7 @@ def _build_middle_json(
     effort: str | None = None,
     page_containers: dict[int, list[list[float]]] | None = None,
     pipeline_metadata: dict[str, object] | None = None,
+    pdf_bytes: bytes | None = None,
 ) -> MiddleJson:
     """Route Hybrid PDF post-processing through DocVortex Hybrid projection + SaT resolver."""
     if effort == "hybrid" and model_json.metadata.file_suffix == "pdf":
@@ -25,12 +26,22 @@ def _build_middle_json(
         from .paragraph_continuation import get_sat_onnx_resolver
 
         resolver = get_sat_onnx_resolver()
-        middle_json, report = project_hybrid_middle_json(
-            model_json,
-            continuation_resolver=resolver,
-            resolver_mode="hybrid",
-            page_containers=page_containers,
-        )
+        pdf_doc = None
+        if pdf_bytes is not None:
+            from docvortex.document.pdf import PDFDocument
+
+            pdf_doc = PDFDocument(pdf_bytes)
+        try:
+            middle_json, report = project_hybrid_middle_json(
+                model_json,
+                continuation_resolver=resolver,
+                resolver_mode="hybrid",
+                page_containers=page_containers,
+                pdf_document=pdf_doc,
+            )
+        finally:
+            if pdf_doc is not None:
+                pdf_doc.close()
         if pipeline_metadata is not None:
             from ...model.registry import SAT_REPOS
 
@@ -47,6 +58,9 @@ def _build_middle_json(
                 "rescued": len(links.get("rescued", [])),
                 "vetoes": len(report.get("vetoes", [])),
             }
+            ref_counts = report.get("refinements", {}).get("counts")
+            if isinstance(ref_counts, dict):
+                pipeline_metadata["hybrid_refinements"] = dict(ref_counts)
         return middle_json
     return build_middle_json(model_json)
 
@@ -58,10 +72,15 @@ def model_json_to_middle_json(
     effort: str | None = None,
     page_containers: dict[int, list[list[float]]] | None = None,
     pipeline_metadata: dict[str, object] | None = None,
+    pdf_bytes: bytes | None = None,
 ) -> MiddleJson:
     """只由宿主显式启用 LLM，DocVortex 的默认后处理完整且独立。"""
     middle_json = _build_middle_json(
-        model_json, effort=effort, page_containers=page_containers, pipeline_metadata=pipeline_metadata
+        model_json,
+        effort=effort,
+        page_containers=page_containers,
+        pipeline_metadata=pipeline_metadata,
+        pdf_bytes=pdf_bytes,
     )
     if model_json.metadata.file_suffix == "pdf":
         apply_llm_aided_postprocess(middle_json, llm_aided_config)
@@ -75,6 +94,7 @@ async def aio_model_json_to_middle_json(
     effort: str | None = None,
     page_containers: dict[int, list[list[float]]] | None = None,
     pipeline_metadata: dict[str, object] | None = None,
+    pdf_bytes: bytes | None = None,
 ) -> MiddleJson:
     """确定性处理在线程执行，可选 LLM 增强直接异步等待。"""
     middle_json = await run_sync(
@@ -83,6 +103,7 @@ async def aio_model_json_to_middle_json(
         effort=effort,
         page_containers=page_containers,
         pipeline_metadata=pipeline_metadata,
+        pdf_bytes=pdf_bytes,
     )
     if model_json.metadata.file_suffix == "pdf":
         await aio_apply_llm_aided_postprocess(middle_json, llm_aided_config)

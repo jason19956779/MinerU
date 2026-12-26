@@ -210,6 +210,11 @@ def _process_text_and_formulas(
     page_snapshots: PageSnapshotCache | None = None,
     np_images: list[np.ndarray] | None = None,
     recognized_inline_formulas: list[list[dict[str, Any]]] | None = None,
+    pdf_bytes: bytes | None = None,
+    page_icon_replacements: list[dict[int, str]] | None = None,
+    page_offset: int = 0,
+    cached_ocr_det_by_page: list[list[dict[str, Any]]] | None = None,
+    cached_ocr_block_keys_by_page: list[set[tuple[str, tuple[float, ...]]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在当前窗口内完成 OCR、公式、原生文本及 block 行信息回填。"""
     from .formulas import (
@@ -295,16 +300,70 @@ def _process_text_and_formulas(
         page_model_list[:] = optimize_hybrid_formula_number_blocks(page_model_list)
 
     need_rec_img = parse_mode == "ocr" and effort == "medium"
-    # vlm没有执行ocr，需要ocr_det
+    # vlm没有执行ocr，需要ocr_det；高档 TXT 对无公式、无旋转的纯原生块跳过 CPU ocr_det。
     with stage_timer("pdf.ocr_detection"):
-        ocr_res_list = _ocr_det(
-            local_model_context,
-            np_images,
-            model_list,
-            mfd_res,
-            need_rec_img,
-            ocr_det_type,
-        )
+        if parse_mode == "txt" and effort in {"high", "xhigh"}:
+            from .ocr import _partition_native_txt_ocr_det_blocks
+
+            det_model_list, native_ocr_res_list = _partition_native_txt_ocr_det_blocks(
+                model_list,
+                mfd_res,
+                ocr_det_type,
+                images_list=images_list,
+                pdf_pages=pdf_pages,
+                page_text_geometries=page_text_geometries,
+                page_snapshots=page_snapshots,
+            )
+            ocr_res_list = _ocr_det(
+                local_model_context,
+                np_images,
+                det_model_list,
+                mfd_res,
+                need_rec_img,
+                ocr_det_type,
+            )
+            for page_ocr, page_nat in zip(ocr_res_list, native_ocr_res_list, strict=True):
+                if page_nat:
+                    page_ocr.extend(page_nat)
+        else:
+            if cached_ocr_det_by_page is not None and cached_ocr_block_keys_by_page is not None:
+                det_model_list: list[list[dict[str, Any]]] = []
+                for page_blocks, cached_keys in zip(model_list, cached_ocr_block_keys_by_page, strict=True):
+                    if not cached_keys:
+                        det_model_list.append(page_blocks)
+                        continue
+                    filtered_blocks: list[dict[str, Any]] = []
+                    for blk in page_blocks:
+                        raw_box = blk.get("bbox")
+                        key = (
+                            (str(blk.get("type") or ""), tuple(round(float(v), 5) for v in raw_box))
+                            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4
+                            else None
+                        )
+                        if key is not None and key in cached_keys:
+                            continue
+                        filtered_blocks.append(blk)
+                    det_model_list.append(filtered_blocks)
+                ocr_res_list = _ocr_det(
+                    local_model_context,
+                    np_images,
+                    det_model_list,
+                    mfd_res,
+                    need_rec_img,
+                    ocr_det_type,
+                )
+                for page_ocr, page_cached in zip(ocr_res_list, cached_ocr_det_by_page, strict=True):
+                    if page_cached:
+                        page_ocr.extend(page_cached)
+            else:
+                ocr_res_list = _ocr_det(
+                    local_model_context,
+                    np_images,
+                    model_list,
+                    mfd_res,
+                    need_rec_img,
+                    ocr_det_type,
+                )
 
     # 如果有rec_img则做ocr_rec
     if need_rec_img:
@@ -325,6 +384,9 @@ def _process_text_and_formulas(
             page_text_geometries,
             page_vector_geometries=page_vector_geometries,
             **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+            pdf_bytes=pdf_bytes,
+            page_icon_replacements=page_icon_replacements,
+            page_offset=page_offset,
         )
 
 
@@ -346,6 +408,9 @@ class _WindowInputs:
     page_snapshots: PageSnapshotCache | None = None
     inline_recognition: InlineRecognitionBatch | None = None
     inline_outputs: list[TextRecognitionResult] | None = None
+    file_bytes: bytes | None = None
+    page_icon_replacements: list[dict[int, str]] | None = None
+    raw_layout_preds: list[np.ndarray | None] | None = None
 
     def close(self) -> None:
         """推理及回填真正退出后关闭图片，仅清除本层拥有的容器。"""
@@ -362,6 +427,8 @@ class _WindowInputs:
             self.images_pil_list.clear()
             self.np_images.clear()
             self.window_pages.clear()
+            if self.raw_layout_preds is not None:
+                self.raw_layout_preds.clear()
             if self.page_text_geometries is not None:
                 self.page_text_geometries.clear()
             if self.page_vector_geometries is not None:
@@ -378,6 +445,8 @@ def _prepare_pdf_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    capture_raw_layout_preds: bool = False,
+    layout_batch_size: int | None = None,
 ) -> _WindowInputs:
     """渲染并准备布局、原生表格和 VLM 输入；失败时由本阶段关闭图片。"""
     from .tables import _apply_native_txt_table_priority, _apply_table_orientations, _split_native_high_table_blocks
@@ -413,10 +482,20 @@ def _prepare_pdf_window(
         if local_model_context is None:
             raise ValueError("Hybrid local model context is required outside Flash TXT mode")
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+        raw_layout_preds: list[np.ndarray | None] | None = None
+        resolved_layout_batch_size = (
+            layout_batch_size if layout_batch_size is not None else min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
+        )
         with stage_timer("pdf.layout"):
-            images_layout_res = local_model_context.layout_model.batch_predict(
-                images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
-            )
+            batch_with_raw = getattr(local_model_context.layout_model, "batch_predict_with_raw", None)
+            if capture_raw_layout_preds and callable(batch_with_raw):
+                images_layout_res, raw_layout_preds = batch_with_raw(
+                    images_pil_list, batch_size=resolved_layout_batch_size
+                )
+            else:
+                images_layout_res = local_model_context.layout_model.batch_predict(
+                    images_pil_list, batch_size=resolved_layout_batch_size
+                )
 
         # 使用小模型layout时对layout的表格做旋转检测
         if effort in ["flash", "medium", "high"]:
@@ -437,6 +516,9 @@ def _prepare_pdf_window(
             images_layout_res, images_pil_list, include_footer_images=effort != "xhigh"
         )
 
+        page_icon_replacements: list[dict[int, str]] | None = (
+            [{} for _ in window_pages] if parse_mode == "txt" and effort in {"medium", "high", "xhigh"} else None
+        )
         if parse_mode == "txt" and effort in {"medium", "high"}:
             with stage_timer("pdf.native_tables"):
                 native_table_summary = _apply_native_txt_table_priority(
@@ -448,6 +530,15 @@ def _prepare_pdf_window(
                     page_text_geometries=page_text_geometries,
                     page_vector_geometries=page_vector_geometries,
                     **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+                    pdf_bytes=file_bytes,
+                    np_images=np_images,
+                    page_icon_replacements=page_icon_replacements,
+                    page_offset=window.start,
+                    wireless_table_model_getter=(
+                        (lambda: getattr(local_model_context, "wireless_table_model", None))
+                        if effort == "high"
+                        else None
+                    ),
                 )
             if native_table_summary.total:
                 native_table_stats = {
@@ -473,6 +564,20 @@ def _prepare_pdf_window(
                     f"removed_formula_layout_items={native_table_stats['removed_formula_layout_items']}"
                 )
 
+        if parse_mode == "txt" and effort == "high":
+            from .native_index import apply_native_txt_index_priority
+
+            with stage_timer("pdf.native_index"):
+                native_index_count = apply_native_txt_index_priority(
+                    vl_style_layout_blocks,
+                    window_pages,
+                    images_list,
+                    page_text_geometries=page_text_geometries,
+                    page_snapshots=page_snapshots,
+                )
+            if native_index_count:
+                logger.debug(f"Hybrid native index priority accepted {native_index_count} block(s)")
+
         # 两个几何列表由本窗口新建；紧凑快照不可用时，记录表格阶段亲自读取的文字几何。
         if page_snapshots is not None and page_text_geometries is not None:
             for entry, geometry in zip(page_snapshots, page_text_geometries, strict=True):
@@ -496,6 +601,9 @@ def _prepare_pdf_window(
             page_text_geometries,
             page_vector_geometries,
             page_snapshots=page_snapshots,
+            file_bytes=file_bytes,
+            page_icon_replacements=page_icon_replacements,
+            raw_layout_preds=raw_layout_preds,
         )
     except BaseException:
         try:
@@ -631,6 +739,40 @@ def _prepare_window_result(
             [_normalize_page_size(image) for image in state.images_pil_list],
         )
     if parse_mode == "txt" and effort in {"high", "xhigh"}:
+        from .text.icon_fonts import collect_uncovered_proprietary_symbol_formula_items
+
+        if len(state.window_pages) == len(window_model_list) == len(state.images_layout_res) == len(state.images_pil_list):
+            for page_idx, (page_blocks, layout_items, pdf_page, pil_image) in enumerate(
+                zip(window_model_list, state.images_layout_res, state.window_pages, state.images_pil_list, strict=True)
+            ):
+                raw_size = getattr(pdf_page, "size", None)
+                if not isinstance(raw_size, (list, tuple)) or len(raw_size) != 2:
+                    continue
+                page_size = (float(raw_size[0]), float(raw_size[1]))
+                geometry: PDFPageTextGeometry | None = None
+                if state.page_text_geometries is not None and page_idx < len(state.page_text_geometries):
+                    geometry = state.page_text_geometries[page_idx]
+                if geometry is None:
+                    snapshot_entry = get_page_snapshot_entry(state.page_snapshots, page_idx, pdf_page)
+                    if snapshot_entry is not None:
+                        geometry = snapshot_entry.get_full_snapshot(pdf_page).text_geometry
+                    elif callable(getattr(pdf_page, "get_chars_with_geometry", None)):
+                        geometry = pdf_page.get_chars_with_geometry()
+                if geometry is None or not geometry.chars:
+                    continue
+                synthetic_items = collect_uncovered_proprietary_symbol_formula_items(
+                    geometry.chars,
+                    page_size,
+                    _normalize_page_size(pil_image),
+                    page_blocks,
+                    layout_items,
+                )
+                if synthetic_items:
+                    layout_items.extend(synthetic_items)
+                    logger.debug(
+                        f"Hybrid rescued {len(synthetic_items)} uncovered proprietary symbol-font span(s) "
+                        f"on page {state.window.start + page_idx + 1}"
+                    )
         state.inline_recognition = prepare_inline_recognition(state.images_layout_res, window_model_list, state.images_pil_list)
         state.inline_outputs = []
     return window_model_list
@@ -643,6 +785,8 @@ def _finish_pdf_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    cached_ocr_det_by_page: list[list[dict[str, Any]]] | None = None,
+    cached_ocr_block_keys_by_page: list[set[tuple[str, tuple[float, ...]]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在本地模型锁内完成失败片段回退、正文回填与视觉素材。"""
     from .formulas import optimize_hybrid_formula_number_blocks
@@ -678,6 +822,18 @@ def _finish_pdf_window(
         for page_model_list in window_model_list:
             page_model_list[:] = optimize_hybrid_formula_number_blocks(page_model_list)
     else:
+        extra_text_kwargs: dict[str, Any] = {}
+        if parse_mode == "txt" and _window_needs_icon_font_decode(state):
+            extra_text_kwargs["pdf_bytes"] = state.file_bytes
+            extra_text_kwargs["page_icon_replacements"] = state.page_icon_replacements
+            extra_text_kwargs["page_offset"] = window.start
+        if (
+            cached_ocr_det_by_page is not None
+            and cached_ocr_block_keys_by_page is not None
+            and any(cached_ocr_block_keys_by_page)
+        ):
+            extra_text_kwargs["cached_ocr_det_by_page"] = cached_ocr_det_by_page
+            extra_text_kwargs["cached_ocr_block_keys_by_page"] = cached_ocr_block_keys_by_page
         window_model_list = _process_text_and_formulas(
             images_list,
             window_pages,
@@ -691,6 +847,18 @@ def _finish_pdf_window(
             **({"page_snapshots": state.page_snapshots} if state.page_snapshots is not None else {}),
             np_images=np_images,
             **inline_options,
+            **extra_text_kwargs,
+        )
+
+    if effort in {"high", "xhigh"}:
+        from .tables import _postprocess_vlm_table_html_for_window
+
+        _postprocess_vlm_table_html_for_window(
+            window_model_list,
+            window_pages,
+            images_list,
+            parse_mode=parse_mode,
+            page_text_geometries=page_text_geometries,
         )
 
     if effort in {"medium", "high"}:
@@ -709,6 +877,27 @@ def _finish_pdf_window(
             page_start_index=window.start,
         )
     return window_model_list
+
+
+def _window_needs_icon_font_decode(state: _WindowInputs) -> bool:
+    """判断当前窗口是否需要传递原始 PDF 字节以解码图标字体。"""
+    import re
+
+    if state.page_icon_replacements and any(state.page_icon_replacements):
+        return True
+    raw = state.file_bytes
+    if not isinstance(raw, (bytes, bytearray)) or not raw.startswith(b"%PDF"):
+        return False
+    if state.page_text_geometries:
+        from .text.icon_fonts import is_corrupted_icon_font_char
+
+        for geom in state.page_text_geometries:
+            if geom is not None and any(is_corrupted_icon_font_char(ch) for ch in geom.chars):
+                return True
+    return bool(
+        b"/ObjStm" in raw
+        or re.search(rb"(?:fontawesome|wingding|webding|marvosym|pifont|zapf|dingbat)", raw, re.IGNORECASE)
+    )
 
 
 def _inference_options(
@@ -780,6 +969,8 @@ def _prepare_locked_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    capture_raw_layout_preds: bool = False,
+    layout_batch_size: int | None = None,
 ) -> _WindowInputs:
     """在线程内取得和释放本地模型锁，避免事件循环线程等待同步锁。"""
     with local_model_stage(hybrid_model.device):
@@ -801,10 +992,20 @@ def _finish_locked_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    cached_ocr_det_by_page: list[list[dict[str, Any]]] | None = None,
+    cached_ocr_block_keys_by_page: list[set[tuple[str, tuple[float, ...]]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """回填阶段与同步入口共用本地模型执行锁。"""
     with local_model_stage(hybrid_model.device):
-        return _finish_pdf_window(state, result, effort=effort, parse_mode=parse_mode, hybrid_model=hybrid_model)
+        return _finish_pdf_window(
+            state,
+            result,
+            effort=effort,
+            parse_mode=parse_mode,
+            hybrid_model=hybrid_model,
+            cached_ocr_det_by_page=cached_ocr_det_by_page,
+            cached_ocr_block_keys_by_page=cached_ocr_block_keys_by_page,
+        )
 
 
 async def _run_window_prepare(prepare: Callable[[], None], render_session: PDFRenderSession | None) -> None:

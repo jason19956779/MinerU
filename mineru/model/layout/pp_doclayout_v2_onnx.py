@@ -94,7 +94,13 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         thresholds = np.asarray(DEFAULT_CLASS_THRESHOLDS, dtype=scores.dtype)[labels]
         return sample[scores >= thresholds]
 
-    def _run_session(self, pixel_values: np.ndarray, target_sizes: Sequence[Tuple[int, int]]) -> List[Dict[str, np.ndarray]]:
+    def _run_session(
+        self,
+        pixel_values: np.ndarray,
+        target_sizes: Sequence[Tuple[int, int]],
+        *,
+        raw_predictions_out: Optional[List[np.ndarray]] = None,
+    ) -> List[Dict[str, np.ndarray]]:
         """跑一次 ONNX 推理，解析输出为内部 prediction dict。
 
         PaddlePaddle 官方 PP-DocLayoutV2_onnx 输出 [N, 8]：
@@ -135,6 +141,8 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
             end = offset + int(count)
             sample = preds[offset:end]
             offset = end
+            if raw_predictions_out is not None:
+                raw_predictions_out.append(sample.copy())
             sample = self._filter_by_class_thresholds(sample)
 
             if sample.shape[1] >= 8:
@@ -211,6 +219,35 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
                     )
                 pbar.update(len(prepared))
         return results
+
+    def batch_predict_with_raw(
+        self,
+        images: List[Union[np.ndarray, Image.Image]],
+        batch_size: int = 1,
+        use_paddlex_filter_boxes: Optional[bool] = None,
+    ) -> Tuple[List[List[Dict]], List[np.ndarray]]:
+        """Run batched layout detection once and also return per-page pre-threshold raw arrays."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        if not images:
+            return [], []
+
+        use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
+        results: List[List[Dict]] = []
+        raw_preds: List[np.ndarray] = []
+        with tqdm(total=len(images), desc="Layout Predict") as pbar:
+            for start in range(0, len(images), batch_size):
+                prepared = [self._preprocess_single_image(image) for image in images[start : start + batch_size]]
+                pixels = np.stack([item[0] for item in prepared], axis=0)
+                sizes = [item[1] for item in prepared]
+                predictions = self._run_session(pixels, sizes, raw_predictions_out=raw_preds)
+                for prediction, image_size in zip(predictions, sizes):
+                    layout_res = self._parse_prediction(prediction, image_size)
+                    results.append(
+                        self._apply_layout_post_process(layout_res, image_size=image_size, use_paddlex_filter_boxes=use_filter)
+                    )
+                pbar.update(len(prepared))
+        return results, raw_preds
 
 
 if __name__ == "__main__":

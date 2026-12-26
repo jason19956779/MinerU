@@ -522,6 +522,7 @@ def test_high_txt_window_excludes_native_table_from_vlm(
         effort: object,
         page_text_geometries: object,
         page_vector_geometries: object,
+        **_kwargs: object,
     ) -> object:
         """只命中首个表格，构造同页混合短路场景。"""
 
@@ -552,6 +553,7 @@ def test_high_txt_window_excludes_native_table_from_vlm(
         page_vector_geometries: object,
         np_images: object,
         recognized_inline_formulas: object = None,
+        **_kwargs: object,
     ) -> list[list[dict[str, object]]]:
         """跳过与本测试无关的正文和公式回填。"""
 

@@ -62,16 +62,6 @@ def _peak_bytes() -> int:
     return counters.peak
 
 
-def _inline(page: list[Record]) -> str | None:
-    if len(page) != 1 or page[0].get("type") != "equation":
-        return None
-    value = (page[0].get("content") or "").strip()
-    if not value.startswith(r"\[") or not value.endswith(r"\]"):
-        return None
-    body = value[2:-2].strip()
-    return r"\(" + body + r"\)" if body and body != "[Non-Text]" else None
-
-
 def _segment(state: _PDFAnalysis, index: int, layout: list[Record], blocks: list[Record]) -> list[Record]:
     from check_academic_pdf_segmentation import _extract, _ink
     from tools.replay_pdf_segmentation import plan
@@ -284,11 +274,7 @@ def _candidate(
         result = _prepare_window_result(inputs, result, effort="high", parse_mode=mode)
         batch = inputs.inline_recognition
         if batch is not None and batch.crops:
-            images = batch.images
-            responses = predictor.batch_extract_with_layout(
-                images, [[{"type": "equation", "bbox": [0.0, 0.0, 1.0, 1.0]}] for _ in images], image_analysis=False
-            )
-            inputs.inline_outputs = [_inline(page) for page in responses]
+            inputs.inline_outputs = predictor.batch_recognize_text(batch.images)
             trace["inline"] = inputs.inline_outputs
         with local_model_stage(local.device):
             pages = _finish_pdf_window(inputs, result, effort="high", parse_mode=mode, hybrid_model=local)
