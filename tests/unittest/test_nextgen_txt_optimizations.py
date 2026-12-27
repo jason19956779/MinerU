@@ -295,6 +295,20 @@ def test_proprietary_symbol_font_rescue_creates_contextual_inline_crop() -> None
     assert y0 < 40.0 and y1 > 60.0
 
 
+def test_collect_uncovered_proprietary_symbol_skips_valid_prose_punctuation() -> None:
+    """AdvPSSym horizontal ellipsis/smart quotes/em-dash must not trigger synthetic inline_formula crops."""
+    chars = [
+        _char("f", 10.0, 20.0, 15.0, 30.0, char_idx=0, font_name="AdvPTimes"),
+        _char("…", 18.0, 20.0, 28.0, 30.0, char_idx=1, font_name="AdvPSSym"),
+        _char("—", 32.0, 20.0, 42.0, 30.0, char_idx=2, font_name="AdvPSSym"),
+        _char("“", 46.0, 20.0, 52.0, 30.0, char_idx=3, font_name="AdvPSSym"),
+        _char("”", 54.0, 20.0, 60.0, 30.0, char_idx=4, font_name="AdvPSSym"),
+        _char("d", 62.0, 20.0, 68.0, 30.0, char_idx=5, font_name="AdvPTimes"),
+    ]
+    page_blocks = [{"type": BlockType.TEXT, "bbox": [0.0, 0.0, 1.0, 1.0]}]
+    assert collect_uncovered_proprietary_symbol_formula_items(chars, (200.0, 100.0), (400, 200), page_blocks, []) == []
+
+
 def test_extract_slanet_lines_normalizes_soft_hyphen_and_rejects_other_control_chars() -> None:
     soft_chars = [
         _char("a", 10, 10, 16, 20, char_idx=0),
@@ -630,3 +644,162 @@ def test_partition_native_txt_ocr_det_routes_tracked_smallcaps_to_det() -> None:
         assert len(native_res[0]) == 1
     finally:
         img.close()
+
+
+def test_recover_clipped_native_edge_chars() -> None:
+    from mineru.backend.analysis.pdf.text.content import _recover_clipped_native_edge_chars
+    from mineru.backend.analysis.pdf.text.models import _AnalyzeLine, _AnalyzeSpan
+    from mineru.types import ContentType
+
+    def _mk(
+        ch: str,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        idx: int,
+        *,
+        origin_y: float | None = None,
+    ) -> tuple[dict[str, Any], tuple[float, float, float, float]]:
+        item = _char(ch, x0, y0, x1, y1, char_idx=idx)
+        item["origin"] = (x0, y1 if origin_y is None else origin_y)
+        return item, (x0, y0, x1, y1)
+
+    def _run(
+        items: list[tuple[dict[str, Any], tuple[float, float, float, float]]],
+        block_type: str,
+        block_bbox_norm: list[float],
+        span_bbox: tuple[float, float, float, float],
+        span_text: str,
+        *,
+        extra_blocks: list[dict[str, Any]] | None = None,
+        extra_spans: list[_AnalyzeSpan] | None = None,
+        excluded_regions: list[tuple[float, float, float, float]] | None = None,
+        page_size: tuple[float, float] = (100.0, 100.0),
+    ) -> tuple[str, tuple[float, float, float, float]]:
+        chars = [c for c, _ in items]
+        tight = {c["char_idx"]: tb for c, tb in items}
+        origins = {c["char_idx"]: c["origin"] for c, _ in items}
+        geom = _FakeGeom(chars=chars, tight_bboxes=tight, origins=origins)
+        blocks: list[dict[str, Any]] = [{"type": block_type, "bbox": block_bbox_norm}]
+        if extra_blocks:
+            blocks.extend(extra_blocks)
+        target_span = _AnalyzeSpan(type=ContentType.TEXT, bbox=span_bbox, content=span_text, score=1.0)
+        line = _AnalyzeLine(bbox=span_bbox, spans=[target_span])
+        block_lines: dict[int, list[_AnalyzeLine]] = {0: [line]}
+        if extra_spans:
+            extra_idx = len(blocks)
+            blocks.append({"type": BlockType.TEXT, "bbox": [0.0, 0.0, 0.01, 0.01]})
+            block_lines[extra_idx] = [_AnalyzeLine(bbox=extra_spans[0].bbox, spans=extra_spans)]
+        _recover_clipped_native_edge_chars(blocks, block_lines, page_size, geom, excluded_regions or [])
+        return target_span.content, target_span.bbox
+
+    # 1. Single-char leading digit recovery (e.g. a195597bf053:p13 "26 In addition...").
+    c2, tb2 = _mk("2", 10.9, 20.0, 11.6, 26.0, 1039)
+    c6, tb6 = _mk("6", 11.7, 20.0, 12.3, 26.0, 1040)
+    text, bbox = _run(
+        [(c2, tb2), (c6, tb6)],
+        BlockType.TEXT,
+        [0.116, 0.20, 0.90, 0.30],
+        (11.6, 20.0, 50.0, 26.0),
+        "6 In addition",
+    )
+    assert text == "26 In addition"
+    assert bbox[0] == pytest.approx(10.9)
+
+    # 2. Multi-char prefix recovery ("12" before "3").
+    m1, mt1 = _mk("1", 10.0, 20.0, 11.5, 26.0, 10)
+    m2, mt2 = _mk("2", 11.8, 20.0, 13.3, 26.0, 11)
+    m3, mt3 = _mk("3", 13.6, 20.0, 15.1, 26.0, 12)
+    text, _ = _run(
+        [(m1, mt1), (m2, mt2), (m3, mt3)],
+        BlockType.TEXT,
+        [0.135, 0.20, 0.80, 0.30],
+        (13.5, 20.0, 50.0, 26.0),
+        "3 item",
+    )
+    assert text == "123 item"
+
+    # 3. Reject wide margin gap (gap > 0.35 * h).
+    g1, gt1 = _mk("2", 7.0, 20.0, 8.5, 26.0, 10)
+    g2, gt2 = _mk("6", 12.0, 20.0, 13.5, 26.0, 11)
+    text, _ = _run([(g1, gt1), (g2, gt2)], BlockType.TEXT, [0.118, 0.20, 0.80, 0.30], (11.8, 20.0, 50.0, 26.0), "6 item")
+    assert text == "6 item"
+
+    # 4. Reject if char belongs to another block, another span, or excluded region.
+    text, _ = _run(
+        [(c2, tb2), (c6, tb6)],
+        BlockType.TEXT,
+        [0.116, 0.20, 0.90, 0.30],
+        (11.6, 20.0, 50.0, 26.0),
+        "6 In addition",
+        extra_blocks=[{"type": BlockType.TEXT, "bbox": [0.05, 0.19, 0.116, 0.27]}],
+    )
+    assert text == "6 In addition"
+    other_span = _AnalyzeSpan(type=ContentType.TEXT, bbox=(9.0, 19.0, 11.6, 27.0), content="2", score=1.0)
+    text, _ = _run(
+        [(c2, tb2), (c6, tb6)],
+        BlockType.TEXT,
+        [0.116, 0.20, 0.90, 0.30],
+        (11.6, 20.0, 50.0, 26.0),
+        "6 In addition",
+        extra_spans=[other_span],
+    )
+    assert text == "6 In addition"
+    text, _ = _run(
+        [(c2, tb2), (c6, tb6)],
+        BlockType.TEXT,
+        [0.116, 0.20, 0.90, 0.30],
+        (11.6, 20.0, 50.0, 26.0),
+        "6 In addition",
+        excluded_regions=[(9.0, 19.0, 11.6, 27.0)],
+    )
+    assert text == "6 In addition"
+
+    # 5. Reject drop-cap (>= 1.8x height) and baseline shift (> 0.15 * h).
+    d1, dt1 = _mk("T", 7.0, 12.0, 11.5, 26.0, 20)
+    d2, dt2 = _mk("h", 11.7, 20.0, 13.5, 26.0, 21)
+    text, _ = _run([(d1, dt1), (d2, dt2)], BlockType.TEXT, [0.116, 0.20, 0.80, 0.30], (11.6, 20.0, 50.0, 26.0), "he start")
+    assert text == "he start"
+    b1, bt1 = _mk("2", 10.9, 20.0, 11.6, 26.0, 30, origin_y=24.0)
+    b2, bt2 = _mk("6", 11.7, 20.0, 12.3, 26.0, 31, origin_y=26.0)
+    text, _ = _run([(b1, bt1), (b2, bt2)], BlockType.TEXT, [0.116, 0.20, 0.80, 0.30], (11.6, 20.0, 50.0, 26.0), "6 item")
+    assert text == "6 item"
+
+    # 6. Reject BlockType.CODE.
+    text, _ = _run([(c2, tb2), (c6, tb6)], BlockType.CODE, [0.116, 0.20, 0.90, 0.30], (11.6, 20.0, 50.0, 26.0), "6 + 1")
+    assert text == "6 + 1"
+
+
+def test_w5_4_visibility_diacritic_rotation_and_formula_number_geom() -> None:
+    import math
+
+    from mineru.backend.analysis.pdf.formulas import optimize_hybrid_formula_number_blocks
+    from mineru.backend.analysis.pdf.ocr import _char_rotation_deg
+    from mineru.backend.analysis.pdf.text.content import _is_char_visible
+    from mineru.backend.analysis.pdf.text.native import _compose_overlapping_spacing_diacritic
+
+    # 1. Visibility flag checks text_is_visible and render modes 3 & 7.
+    assert _is_char_visible({"char": "a", "text_is_visible": False, "text_render_mode": 0}) is False
+    assert _is_char_visible({"char": "a", "text_is_visible": True, "text_render_mode": 7}) is False
+    assert _is_char_visible({"char": "a", "text_is_visible": True, "text_render_mode": 0}) is True
+
+    # 2. Accent-first diacritic preserves base_index rather than min(base_index, modifier_index).
+    base = {"char": "u", "char_idx": 12, "bbox": (10.0, 10.0, 16.0, 20.0)}
+    mod = {"char": "¨", "char_idx": 11, "bbox": (10.0, 10.0, 16.0, 20.0)}
+    composed = _compose_overlapping_spacing_diacritic(base, mod)
+    assert composed is not None and composed["char"] == "ü" and composed["char_idx"] == 12
+
+    # 3. _char_rotation_deg converts radians to degrees modulo 360.
+    assert _char_rotation_deg({"writing_angle": math.pi / 2}) == pytest.approx(90.0)
+    assert _char_rotation_deg({"writing_angle": 2 * math.pi}) == pytest.approx(0.0, abs=1e-6)
+
+    # 4. Stacked [eq1, eq2, num1, num2] pairs by y-band, not blind adjacency.
+    eq1 = {"type": "equation", "bbox": [0.1, 0.20, 0.8, 0.25], "content": "a = 1"}
+    eq2 = {"type": "equation", "bbox": [0.1, 0.40, 0.8, 0.45], "content": "b = 2"}
+    num1 = {"type": "formula_number", "bbox": [0.85, 0.20, 0.92, 0.25], "content": "(1)"}
+    num2 = {"type": "formula_number", "bbox": [0.85, 0.40, 0.92, 0.45], "content": "(2)"}
+    out = optimize_hybrid_formula_number_blocks([eq1, eq2, num1, num2])
+    assert len(out) == 2
+    assert r"\tag{1}" in out[0]["content"] and "a = 1" in out[0]["content"]
+    assert r"\tag{2}" in out[1]["content"] and "b = 2" in out[1]["content"]

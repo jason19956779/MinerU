@@ -856,7 +856,7 @@ def test_openapi_and_light_imports(tmp_path: Path) -> None:
     assert request["properties"]["output_formats"]["items"]["enum"] == ["default", "docx", "html", "latex"]
     assert "tier" not in request["required"]
     tier = request["properties"]["tier"]
-    assert tier["type"] == "string" and tier["enum"] == ["flash", "basic", "standard", "advanced"]
+    assert tier["type"] == "string" and tier["enum"] == ["flash", "basic", "standard", "advanced", "hybrid"]
     assert {"anyOf", "nullable", "default"}.isdisjoint(tier)
     assert "Omit this multipart field" in tier["description"]
     assert "application/zip" in post["responses"]["200"]["content"]

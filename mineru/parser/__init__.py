@@ -29,7 +29,7 @@ __all__ = [
 def parse(
     path: str | Path,
     *,
-    tier: Tier = "standard",
+    tier: Tier | None = None,
     ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
     image_analysis: bool = False,
     page_range: str = "",
@@ -45,7 +45,7 @@ def parse(
 async def parse_async(
     path: str | Path,
     *,
-    tier: Tier = "standard",
+    tier: Tier | None = None,
     ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
     image_analysis: bool = False,
     page_range: str = "",

@@ -54,7 +54,9 @@ def onnx_recommendation_backend(monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
 @pytest.mark.parametrize("gpu", [False, True])
 def test_recommendation_matrix(cores: int, gpu: bool) -> None:
     """验证 CPU 边界及 GPU 对全部档位的开放规则。"""
-    expected = TIERS if gpu else TIERS[:3] if cores >= 12 else TIERS[:2] if cores >= 4 else TIERS[:1]
+    expected = (
+        TIERS if gpu else ("flash", "basic", "standard", "hybrid") if cores >= 12 else TIERS[:2] if cores >= 4 else TIERS[:1]
+    )
     assert recommendation.tiers_for_hardware(recommendation.TierHardware(cores, gpu)) == frozenset(expected)
 
 
@@ -89,7 +91,9 @@ def test_recommendation_respects_affinity_and_quota(
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", lambda **_: onnx_device.OnnxSelection())
     report = recommendation.recommend_tiers()
     assert report.cpu_count == expected
-    assert report.pdf_image_tiers == (TIERS[:3] if expected >= 12 else TIERS[:2] if expected >= 4 else TIERS[:1])
+    assert report.pdf_image_tiers == (
+        ("flash", "basic", "standard", "hybrid") if expected >= 12 else TIERS[:2] if expected >= 4 else TIERS[:1]
+    )
 
 
 @pytest.fixture
@@ -194,7 +198,7 @@ def test_onnx_unsupported_platform_uses_cpu_without_torch(
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setattr(recommendation, "effective_cpu_count", lambda: 12)
     report = recommendation.recommend_tiers()
-    assert report.device == "cpu" and report.pdf_image_tiers == TIERS[:3]
+    assert report.device == "cpu" and report.pdf_image_tiers == ("flash", "basic", "standard", "hybrid")
     assert report.reason == "unsupported_platform"
 
 
@@ -257,6 +261,7 @@ def startup_calibration(
         return result
 
     monkeypatch.setattr(onnx_calibration, "run_calibration", run_calibration)
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: None)
     return config_file, measurement
 
 
@@ -295,7 +300,7 @@ def test_auto_startup_calibrates_before_publishing(
     expected = TIERS if outcome == "fast" else TIERS[:2]
     measurement.assert_called_once()
     assert app.state.server_tiers == expected
-    assert app.state.default_tier == ("standard" if outcome == "fast" else "basic")
+    assert app.state.default_tier == ("hybrid" if outcome == "fast" else "basic")
     with TestClient(app) as client:
         assert tuple(row["id"] for row in client.get("/v1/tiers").json()["data"]) == expected
     preload.assert_not_called()
@@ -325,9 +330,17 @@ def test_startup_calibrates_at_every_cpu_threshold(
     monkeypatch.setattr(get_config().model, "small_backend", "onnx")
     startup_calibration[1].return_value = _measurement(gpu_elapsed=1.0 if gpu_wins else 3.0)
     report = recommendation.recommend_tiers()
-    expected = TIERS if gpu_wins else TIERS[:3] if cores >= 12 else TIERS[:2] if cores >= 4 else TIERS[:1]
+    expected = (
+        TIERS
+        if gpu_wins
+        else ("flash", "basic", "standard", "hybrid")
+        if cores >= 12
+        else TIERS[:2]
+        if cores >= 4
+        else TIERS[:1]
+    )
     assert report.pdf_image_tiers == expected
-    assert report.default_request_tier == ("standard" if "standard" in expected else expected[-1])
+    assert report.default_request_tier == ("hybrid" if "hybrid" in expected else expected[-1])
     assert report.calibration.status == "completed"
     assert report.gpu_memory is None
     assert llama_device.resolve_llama_device().device == ("gpu" if gpu_wins else "cpu")
@@ -358,7 +371,7 @@ def test_low_cpu_advanced_recommendation_still_selects_device(
     report = recommendation.recommend_tiers()
     assert frozenset(report.pdf_image_tiers) == frozenset(TIERS)
     assert report.calibration.status == "skipped" and report.calibration.reason == "discrete_gpu"
-    assert report.default_request_tier == "standard"
+    assert report.default_request_tier == "hybrid"
     assert device_state.cached_runtime_device() is not None
     startup_calibration[1].assert_not_called()
     config_file = startup_calibration[0]
@@ -441,7 +454,7 @@ def test_configured_gpu_does_not_require_performance_evidence(
 
     report = recommendation.recommend_tiers()
 
-    assert report.pdf_image_tiers == TIERS and report.default_request_tier == "standard"
+    assert report.pdf_image_tiers == TIERS and report.default_request_tier == "hybrid"
     assert report.reason == "configured_gpu" and report.device.endswith(":gpu")
     assert report.calibration.status == "skipped" and report.calibration.reason == "configured_gpu"
     if record == "read_error":
@@ -495,7 +508,7 @@ def test_configured_gpu_cli_and_api_agree(configured_gpu: tuple[Path, Mock], mon
     output = CliRunner().invoke(kit_app, ["hardware", "detect", "--json"])
     assert output.exit_code == 0, output.output
     data = json.loads(output.stdout)
-    assert data["ceiling"] == "advanced" and data["default_request_tier"] == "standard"
+    assert data["ceiling"] == "advanced" and data["default_request_tier"] == "hybrid"
     assert data["reason"] == "configured_gpu" and data["calibration"]["status"] == "skipped"
     assert data["calibration"]["reason"] == "configured_gpu" and data["calibration"]["evidence"]["status"] == "missing"
     assert "推荐启动上限：advanced" in hardware.render_detection(data)
@@ -507,7 +520,7 @@ def test_configured_gpu_cli_and_api_agree(configured_gpu: tuple[Path, Mock], mon
         for options in ({}, {"tier": "standard"}, {"tier": "advanced"}):
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], **options})
             assert response.status_code == 202
-            assert app.state.task_store._records[response.json()["task_id"]].options.tier == options.get("tier", "standard")
+            assert app.state.task_store._records[response.json()["task_id"]].options.tier == options.get("tier", "hybrid")
     configured_gpu[1].assert_not_called()
     assert not cache.calibration_record_path().exists()
 
@@ -547,7 +560,7 @@ def test_final_cpu_result_cannot_be_upgraded_by_discrete_inventory(
     else:
         monkeypatch.setattr(onnx_device, "resolve_onnx_device", selection)
     report = recommendation.recommend_tiers()
-    expected = TIERS[:3] if cores >= 12 else TIERS[:2] if cores >= 4 else TIERS[:1]
+    expected = ("flash", "basic", "standard", "hybrid") if cores >= 12 else TIERS[:2] if cores >= 4 else TIERS[:1]
     assert report.pdf_image_tiers == expected and report.default_request_tier == expected[-1]
     assert report.device == "cpu"
     if failure in {"raise", "selection_failed"}:

@@ -58,10 +58,11 @@ def test_auto_tier_and_health_share_startup_decision(tmp_path: Path, monkeypatch
     probe = Mock(return_value=TorchDeviceSelection("cuda:1"))
     monkeypatch.setattr(device, "resolve_torch_device", probe)
     monkeypatch.setattr(api_server, "ensure_tier_runtime_dependencies", Mock())
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: None)
     app = api_server.create_app(upload_dir=str(tmp_path), vlm_config=VlmConfig(engine="llama-cpp"))
     with TestClient(app) as client:
         assert client.get("/v1/health").json()["runtime"] == {"device": "gpu"}
-        assert len(client.get("/v1/tiers").json()["data"]) == 4
+        assert len(client.get("/v1/tiers").json()["data"]) == 5
     probe.assert_called_once()
 
 

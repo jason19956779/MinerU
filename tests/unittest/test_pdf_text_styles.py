@@ -164,7 +164,7 @@ def test_hybrid_txt_reuses_loaded_chars_and_applies_styles(
 
     assert observed_geometry == [page_text_geometry]
     assert _span_snapshot(model_list[0][0]["content"]) == (
-        '<hyperlink><text style="bold,strikethrough">deleted</text><url>https://hybrid.example.test</url></hyperlink>'
+        '<hyperlink><text style="bold,italic,strikethrough">deleted</text><url>https://hybrid.example.test</url></hyperlink>'
     )
 
 

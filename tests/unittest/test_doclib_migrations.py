@@ -86,7 +86,9 @@ def test_v2_migration_invalidates_legacy_cached_data_and_maps_user_settings(
             {"id": 4, "tier": None},
             {"id": 5, "tier": "standard"},
         ]
-        assert await db.fetchone("SELECT value FROM config WHERE key='parse_server.local.managed_tier'") is None
+        assert await db.fetchone("SELECT value FROM config WHERE key='parse_server.local.managed_tier'") == {
+            "value": "standard"
+        }
         assert await ConfigService(db).get("parse_server.local.managed_tier") == "standard"
         assert await db.fetchall("SELECT version FROM _migrations ORDER BY version") == [
             {"version": 1},
@@ -129,9 +131,9 @@ def test_v2_migration_invalidates_legacy_cached_data_and_maps_user_settings(
     ("legacy_tier", "expected_override", "expected_tier"),
     (
         ("medium", "basic", "basic"),
-        ("high", None, "standard"),
-        ("xhigh", None, "standard"),
-        ("unknown", None, "standard"),
+        ("high", "standard", "standard"),
+        ("xhigh", "standard", "standard"),
+        ("unknown", None, "hybrid"),
     ),
 )
 def test_v2_migration_normalizes_managed_server_tier(

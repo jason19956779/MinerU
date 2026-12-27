@@ -348,11 +348,8 @@ class GoldGuiState:
             number = item.get("display_number", item["case_index"])
             self.status_message = f"Answer saved for case #{number}."
         elif self.blind:
-            verdict = "AGREED" if record["review_status"] == "approved" else "OVERRIDDEN"
-            self.status_message = (
-                f"Saved #{item['case_index']}: {record['gold_label_name']} ({gold_label}) | "
-                f"Proposal was {record['proposal_label']} -> {verdict}"
-            )
+            number = item.get("display_number", item["case_index"])
+            self.status_message = f"Answer saved for case #{number}."
         else:
             self.status_message = (
                 f"Saved #{item['case_index']}: {record['gold_label_name']} ({gold_label}) [{record['review_status']}]"
@@ -467,20 +464,29 @@ def _format_panel(state: GoldGuiState) -> dict[str, Any]:
     view_tag = state.view_mode.replace("_", " ").upper()
     header_primary = (
         f"[{state.schema.get('pack_id')}]  Queue [{state.pos + 1}/{len(state.queue)}]  "
-        f"Reviewed [{len(state.gold_by_id)}/{len(state.tasks)}]  {_TIER_NAMES.get(tier, f'Tier {tier}')}  "
+        f"Reviewed [{len(state.gold_by_id)}/{len(state.tasks)}]  "
+        f"{'' if state.blind else _TIER_NAMES.get(tier, f'Tier {tier}') + '  '}"
         f"case #{item.get('display_number', item['case_index'])}  |  VIEW: {view_tag} ({state.zoom_factor:.2f}x)"
     )
-    header_meta = (
-        f"Split={item.get('split')}  |  PDF: {item.get('slug')}  |  p.{item.get('page_1based')}  |  "
-        f"key={item.get('item_key')}  |  subtask={item.get('subtask')}  |  {item.get('evidence_summary')}"
-    )
+    if state.blind:
+        header_meta = (
+            f"PDF: {item.get('slug')}  |  p.{item.get('page_1based')}  |  key={item.get('item_key')}"
+        )
+    else:
+        header_meta = (
+            f"Split={item.get('split')}  |  PDF: {item.get('slug')}  |  p.{item.get('page_1based')}  |  "
+            f"key={item.get('item_key')}  |  subtask={item.get('subtask')}  |  {item.get('evidence_summary')}"
+        )
     question_line = f"Question: {item.get('question') or state.schema.get('question') or ''}"
     existing = state.gold_by_id.get(sid)
-    prev_review = (
-        f"Previous gold ({existing.get('review_status')}): {existing.get('gold_label_name')} ({existing.get('gold_label')})"
-        if existing is not None
-        else ""
-    )
+    if existing is None:
+        prev_review = ""
+    elif state.blind:
+        prev_review = f"Previous answer: {existing.get('gold_label_name')} ({existing.get('gold_label')})"
+    else:
+        prev_review = (
+            f"Previous gold ({existing.get('review_status')}): {existing.get('gold_label_name')} ({existing.get('gold_label')})"
+        )
     prop_label = int(item["proposal_label"])
     prop_meta = _label_meta(state.schema, prop_label)
     if prop_label not in state.valid_labels.values():
@@ -1273,6 +1279,13 @@ def compute_pack_confusion_matrix(
 ) -> dict[str, Any]:
     """Compute binary TP/TN/FP/FN and multi-class confusion matrices against gold labels."""
     positive_labels = {int(v) for v in (schema.get("positive_labels") or [1])}
+    labels_cfg = schema.get("labels") or {}
+    unscored_names = {"uncertain", "wrong_region", "cannot_tell", "insufficient_evidence", "unreadable"}
+    unscored_labels = {int(v) for v in (schema.get("unscored_labels") or [])}
+    for k, meta in labels_cfg.items():
+        if str(k).lstrip("-").isdigit() and isinstance(meta, dict):
+            if str(meta.get("name") or "").strip().lower() in unscored_names:
+                unscored_labels.add(int(k))
     task_by_id = {str(t["stable_id"]): t for t in tasks}
 
     overall_pairs: list[tuple[int, int]] = []
@@ -1280,14 +1293,22 @@ def compute_pack_confusion_matrix(
     by_tier: dict[str, list[tuple[int, int]]] = {}
     by_subtask: dict[str, list[tuple[int, int]]] = {}
     multiclass: dict[str, dict[str, int]] = {}
+    missing_predictions: list[str] = []
+    unscored_gold: list[str] = []
 
     for sid, gold in gold_by_id.items():
         task = task_by_id.get(sid)
         if task is None:
             continue
         actual = int(gold["gold_label"])
+        if actual in unscored_labels:
+            unscored_gold.append(sid)
+            continue
         if predictions is not None:
             if sid not in predictions:
+                missing_predictions.append(sid)
+                row = multiclass.setdefault(str(actual), {})
+                row["MISSING"] = row.get("MISSING", 0) + 1
                 continue
             pred = int(predictions[sid])
         else:
@@ -1304,8 +1325,12 @@ def compute_pack_confusion_matrix(
         "pack_id": str(schema.get("pack_id") or ""),
         "experiment_id": str(schema.get("experiment_id") or ""),
         "positive_labels": sorted(positive_labels),
+        "unscored_labels": sorted(unscored_labels),
         "prediction_source": "external" if predictions is not None else "baseline_proposal",
         "reviewed_scored": len(overall_pairs),
+        "missing_predictions": sorted(missing_predictions),
+        "missing_prediction_count": len(missing_predictions),
+        "unscored_gold_count": len(unscored_gold),
         "total_tasks": len(tasks),
         "overall": _binary_metrics(overall_pairs, positive_labels),
         "by_split": {k: _binary_metrics(v, positive_labels) for k, v in sorted(by_split.items())},

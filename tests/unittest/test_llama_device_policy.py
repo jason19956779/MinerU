@@ -237,3 +237,53 @@ def test_real_model_factory_applies_plan_at_engine_construction(
     assert serialize == ("1" if calibrated_gpu and not forced else None)
     assert backend == (None if use_gpu else "cpu")
     assert policy.SERIALIZE_ENV not in os.environ and "MINERU_LLAMA_CPP_BACKEND" not in os.environ
+
+
+def test_verify_llama_vulkan_availability_handles_missing_icd_and_empty_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mineru.model.runtime import vulkan as vulkan_mod
+
+    selection = policy.LlamaSelection("gpu", reason="onnx_discrete_gpu")
+
+    # Non-Linux and non-gpu/native selections bypass probing.
+    monkeypatch.setattr(policy.sys, "platform", "win32")
+    monkeypatch.setattr(vulkan_mod, "enumerate_vulkan_devices", Mock(side_effect=AssertionError("must not probe on win32")))
+    assert policy.verify_llama_vulkan_availability(selection) is selection
+
+    monkeypatch.setattr(policy.sys, "platform", "linux")
+    cpu_sel = policy.LlamaSelection("cpu", reason="explicit_cpu")
+    assert policy.verify_llama_vulkan_availability(cpu_sel) is cpu_sel
+    monkeypatch.setenv("MINERU_LLAMA_CPP_BACKEND", "metal")
+    assert policy.verify_llama_vulkan_availability(selection) is selection
+
+    # Explicit vulkan fails fast when ICD is missing or device list is empty.
+    monkeypatch.setenv("MINERU_LLAMA_CPP_BACKEND", "vulkan")
+    monkeypatch.setattr(vulkan_mod, "enumerate_vulkan_devices", Mock(side_effect=OSError("libvulkan missing")))
+    with pytest.raises(RuntimeError, match="no Vulkan GPU device/ICD is available"):
+        policy.verify_llama_vulkan_availability(selection)
+
+    monkeypatch.setattr(vulkan_mod, "enumerate_vulkan_devices", Mock(return_value=[]))
+    with pytest.raises(RuntimeError, match="no Vulkan GPU device/ICD is available"):
+        policy.verify_llama_vulkan_availability(selection)
+
+    # Auto warns and falls back to CPU with uncapped threads.
+    monkeypatch.setenv("MINERU_LLAMA_CPP_BACKEND", "auto")
+    warnings: list[str] = []
+    monkeypatch.setattr(policy.logger, "warning", lambda msg, *args: warnings.append(msg.format(*args)))
+    monkeypatch.setattr(vulkan_mod, "enumerate_vulkan_devices", Mock(side_effect=OSError("no icd")))
+    fallback_exc = policy.verify_llama_vulkan_availability(selection)
+    assert fallback_exc == policy.LlamaSelection("cpu", reason="no_vulkan_gpu_fallback")
+    assert policy.default_llama_threads(fallback_exc) is None
+
+    monkeypatch.setattr(vulkan_mod, "enumerate_vulkan_devices", Mock(return_value=[]))
+    fallback_empty = policy.verify_llama_vulkan_availability(policy.LlamaSelection("native", reason="explicit_gpu"))
+    assert fallback_empty == policy.LlamaSelection("cpu", reason="no_vulkan_gpu_fallback")
+    assert policy.default_llama_threads(fallback_empty) is None
+    assert len(warnings) == 2
+
+    # Valid Linux Vulkan device passes through unchanged.
+    monkeypatch.setattr(vulkan_mod, "enumerate_vulkan_devices", Mock(return_value=[object()]))
+    assert policy.verify_llama_vulkan_availability(selection) is selection
+    monkeypatch.setenv("MINERU_LLAMA_CPP_BACKEND", "vulkan")
+    assert policy.verify_llama_vulkan_availability(selection) is selection

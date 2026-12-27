@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..filetypes import is_flash_only_parse_extension
+from ..filetypes import IMAGE_EXTENSIONS, is_flash_only_parse_extension, normalize_parse_extension
 from ..task_types import TaskFileState, TaskStatus
 from ..types import Tier, select_default_task_tier
 from ..utils.async_utils import drain_future, run_sync
@@ -26,7 +26,13 @@ TERMINAL_TASK_STATUSES = frozenset({"completed", "partial", "failed", "canceled"
 logger = logging.getLogger(__name__)
 
 
-def resolve_task_tier(options: UploadTaskOptions, inputs: list[TaskFileInput], tiers: set[Tier]) -> Tier:
+def resolve_task_tier(
+    options: UploadTaskOptions,
+    inputs: list[TaskFileInput],
+    tiers: set[Tier],
+    *,
+    default_tier: Tier | None = None,
+) -> Tier:
     """接单时固定 PDF/图片档位；纯原生文档归一为 flash，显式档位不升降级。"""
     lightweight = [is_flash_only_parse_extension(item.file_name) for item in inputs]
     if all(lightweight):
@@ -35,9 +41,13 @@ def resolve_task_tier(options: UploadTaskOptions, inputs: list[TaskFileInput], t
         if options.tier not in tiers:
             invalid_task_request(f"Tier '{options.tier}' is not available", param="tier")
         return options.tier
-    default_tier = select_default_task_tier(tiers)
-    if default_tier is not None:
-        return default_tier
+    resolved_default = (
+        default_tier if default_tier is not None and default_tier in tiers else select_default_task_tier(tiers)
+    )
+    if resolved_default == "hybrid" and any(normalize_parse_extension(item.file_name) in IMAGE_EXTENSIONS for item in inputs):
+        resolved_default = select_default_task_tier(tiers - {"hybrid"})
+    if resolved_default is not None:
+        return resolved_default
     invalid_task_request(
         "No parsing tier is available for PDF/image tasks",
         code="quality_tier_unavailable",

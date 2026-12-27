@@ -190,7 +190,7 @@ def _check_uncovered_ink_guard(
 
 @dataclass
 class FootnoteProbe:
-    """First line of a note with a possible superscript read as an apostrophe."""
+    """记录疑似将上标脚注标记误识为撇号的脚注首行探测信息。"""
 
     page: int
     key: BlockKey
@@ -199,7 +199,7 @@ class FootnoteProbe:
 
 
 def _footnote_probe_prefix(texts: list[str], line: np.ndarray) -> str | None:
-    """Detect a possibly dropped or misread raised marker without guessing its value."""
+    """在不猜测具体编号的前提下探测可能丢失或误识的上标脚注标记。"""
     first = texts[0]
     if re.match(r"^['‘’]\s*[A-Z]", first) and not re.search(r"['’]", " ".join(texts)[1:]):
         return first[1:].lstrip()[:12]
@@ -230,7 +230,7 @@ def _footnote_probe_prefix(texts: list[str], line: np.ndarray) -> str | None:
 
 @contextmanager
 def footnote_images(probes: list[FootnoteProbe]) -> Iterator[list[Image.Image]]:
-    """Read the entire first line and its opening words with room above the baseline."""
+    """裁剪脚注完整首行及其开头片段，并在基线上方保留充足留白。"""
     with ExitStack() as stack:
         images = []
         for probe in probes:
@@ -245,7 +245,7 @@ def footnote_images(probes: list[FootnoteProbe]) -> Iterator[list[Image.Image]]:
 def restore_footnote_markers(
     pages: list[list[dict[str, Any]]], probes: list[FootnoteProbe], outputs: list[TextRecognitionResult]
 ) -> None:
-    """Add only an omitted superscript confirmed by both crops and matching note text."""
+    """仅在双裁剪结果与注释正文均一致确认时补回缺失的上标标记。"""
     from ....model.vlm.text_recognition import raise_unrecoverable_text_error
 
     if len(outputs) != 2 * len(probes):
@@ -272,7 +272,7 @@ def restore_footnote_markers(
 
 
 def _needs_vlm_transcription(block_type: str, texts: list[str]) -> bool:
-    """Defer ambiguous text and possible inline math missed by formula detection."""
+    """将存在歧义的文本或可能被公式检测遗漏的行内公式回退给 VLM 转录。"""
     # High character confidence can coexist with missing spaces in uppercase running heads.
     if block_type == BlockType.HEADER and len(texts) == 1 and texts[0].isupper():
         return True

@@ -67,7 +67,7 @@ def test_torch_accelerator_skips_onnx_for_every_engine(
     _fake_torch(monkeypatch, accelerator, True)
     report = tier_recommendation.recommend_tiers(vlm_config=VlmConfig(engine=engine))
     assert report.ceiling == "advanced" and report.pdf_image_tiers == TIERS
-    assert report.default_request_tier == "standard"
+    assert report.default_request_tier == "hybrid"
     assert report.small_backend == "torch" and report.device == accelerator
     assert report.vlm_engine == engine
     assert report.calibration.status == "skipped" and report.calibration.reason == "torch_backend"
@@ -127,7 +127,7 @@ def test_torch_memory_does_not_affect_recommendation(
     else:
         getattr(fake, accelerator).get_device_properties = memory
     report = tier_recommendation.recommend_tiers()
-    assert report.pdf_image_tiers == TIERS and report.default_request_tier == "standard"
+    assert report.pdf_image_tiers == TIERS and report.default_request_tier == "hybrid"
     assert report.gpu_memory is None and report.calibration.reason == "torch_backend"
     assert not report.warnings
     memory.assert_not_called()
@@ -170,7 +170,8 @@ def test_auto_cpu_api_defaults_and_rejects_higher_tiers(
         for options in ({}, {"tier": None}, {"tier": ceiling}):
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], **options})
             assert response.status_code == 202
-            assert app.state.task_store._records[response.json()["task_id"]].options.tier == ceiling
+            expected_tier = options.get("tier") or ("hybrid" if "hybrid" in expected else ceiling)
+            assert app.state.task_store._records[response.json()["task_id"]].options.tier == expected_tier
         for tier in [tier for tier in TIERS if tier not in expected]:
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], "tier": tier})
             assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"

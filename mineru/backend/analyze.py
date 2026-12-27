@@ -98,6 +98,15 @@ def doc_analyze(
     from .postprocess.document import model_json_to_middle_json
 
     mapped_containers = _remap_page_containers(result.page_containers, page_index_map)
+    regime_pages = _resolve_regime_pages(result, page_index_map)
+    ocr_page_indices = regime_pages[1] if regime_pages is not None else None
+    if pipeline_metadata is not None and regime_pages is not None and result.page_modes is not None:
+        pipeline_metadata["regime"] = {
+            "mode": "mixed" if len(set(result.page_modes)) > 1 else result.parse_mode,
+            "document_parse_mode": result.parse_mode,
+            "txt_pages": regime_pages[0],
+            "ocr_pages": regime_pages[1],
+        }
     middle_json = model_json_to_middle_json(
         model_json,
         llm_aided_config=get_config().llm_aided,
@@ -105,6 +114,7 @@ def doc_analyze(
         page_containers=mapped_containers,
         pipeline_metadata=pipeline_metadata,
         pdf_bytes=file_bytes if file_suffix == "pdf" else None,
+        ocr_page_indices=ocr_page_indices,
     )
     if file_suffix == "pdf":
         from docvortex.export import attach_pdf_asset_manifest
@@ -176,6 +186,15 @@ async def aio_doc_analyze(
         layout_pagination=layout_pagination,
     )
     mapped_containers = _remap_page_containers(result.page_containers, page_index_map)
+    regime_pages = _resolve_regime_pages(result, page_index_map)
+    ocr_page_indices = regime_pages[1] if regime_pages is not None else None
+    if pipeline_metadata is not None and regime_pages is not None and result.page_modes is not None:
+        pipeline_metadata["regime"] = {
+            "mode": "mixed" if len(set(result.page_modes)) > 1 else result.parse_mode,
+            "document_parse_mode": result.parse_mode,
+            "txt_pages": regime_pages[0],
+            "ocr_pages": regime_pages[1],
+        }
     middle_json = await aio_model_json_to_middle_json(
         model_json,
         llm_aided_config=get_config().llm_aided,
@@ -183,6 +202,7 @@ async def aio_doc_analyze(
         page_containers=mapped_containers,
         pipeline_metadata=pipeline_metadata,
         pdf_bytes=file_bytes if file_suffix == "pdf" else None,
+        ocr_page_indices=ocr_page_indices,
     )
     if file_suffix == "pdf":
         from docvortex.export import attach_pdf_asset_manifest
@@ -201,6 +221,24 @@ def _validate_analyze(effort: AnalyzeEffort, file_suffix: FileSuffix, page_index
         raise ValueError(f"Unsupported analyze effort: {effort}")
     if effort == "hybrid" and file_suffix != "pdf":
         raise ValueError("Hybrid effort is only supported for PDF files")
+
+
+def _resolve_regime_pages(
+    result: AnalysisResult,
+    page_index_map: list[int] | None,
+) -> tuple[list[int], list[int]] | None:
+    """将逐页 txt/ocr 模式映射回物理页码，供后处理保护与元数据记录复用。"""
+    if result.page_modes is None:
+        return None
+    txt_pages: list[int] = []
+    ocr_pages: list[int] = []
+    for local_idx, mode in enumerate(result.page_modes):
+        phys_idx = int(page_index_map[local_idx]) if page_index_map and local_idx < len(page_index_map) else local_idx
+        if mode == "ocr":
+            ocr_pages.append(phys_idx)
+        else:
+            txt_pages.append(phys_idx)
+    return sorted(txt_pages), sorted(ocr_pages)
 
 
 def _remap_page_containers(

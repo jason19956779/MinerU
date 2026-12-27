@@ -95,9 +95,9 @@ def parse_cmd(
 
         def parse_one(path: Path) -> ParseResult:
             """保持单文件显式 tier 校验，批量原生格式始终使用 Flash。"""
-            path_tier: Tier = validate_tier(parse_tier) if parse_tier is not None else "standard"
+            path_tier: Tier | None = validate_tier(parse_tier) if parse_tier is not None else None
             if is_flash_only_parse_extension(path):
-                if not is_batch and parse_tier is not None:
+                if not is_batch and path_tier is not None:
                     ensure_tier_supported_for_parse_extension(path_tier, path)
                 path_tier = "flash"
             return local_parse(

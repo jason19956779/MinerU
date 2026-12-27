@@ -190,3 +190,20 @@ def test_queue_rejects_hybrid_tier_for_images(tmp_path: Path) -> None:
             await db.close()
 
     asyncio.run(scenario())
+
+
+def test_doclib_default_tier_prefers_hybrid_for_pdf_and_standard_for_images() -> None:
+    """验证 Doclib 默认质量档位与解析规则在 PDF 上优先 hybrid，在图片上回退 standard。"""
+    from mineru.doclib.parse_server_state import ProbeResult, ProbeState
+    from mineru.doclib.services.parse_policy import resolve_default_tier, resolve_parsing_rule_default_tier
+
+    health = ParseServerHealth(
+        local=ProbeState(
+            url="http://127.0.0.1:8000",
+            probe=ProbeResult(healthy=True, tiers=["flash", "basic", "standard", "hybrid"]),
+        )
+    )
+    assert resolve_default_tier(health=health, ext="pdf") == "hybrid"
+    assert resolve_default_tier(health=health, ext="png") == "standard"
+    assert resolve_parsing_rule_default_tier(health=health, ext="pdf") == "hybrid"
+    assert resolve_parsing_rule_default_tier(health=health, ext="png") == "standard"

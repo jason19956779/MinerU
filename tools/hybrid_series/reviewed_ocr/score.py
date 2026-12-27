@@ -14,12 +14,24 @@ def normalized(text: str) -> str:
     return " ".join(re.sub(r"\\([*$])", r"\1", text).split())
 
 
+def _bbox_close(actual: Any, expected: Any, tol: float = 1e-4) -> bool:
+    """Return True when two 4-element numeric bounding boxes match within tol."""
+    if not isinstance(actual, (list, tuple)) or not isinstance(expected, (list, tuple)):
+        return False
+    if len(actual) != 4 or len(expected) != 4:
+        return False
+    try:
+        return all(abs(float(a) - float(b)) <= tol for a, b in zip(actual, expected))
+    except (TypeError, ValueError):
+        return False
+
+
 def score_region(folder: Path, page: int, box: list[float], targets: list[str]) -> dict[str, Any]:
     middle = read_json(folder / "middle.json")
     pages = middle["pages"]
     if len(pages) != 1 or pages[0]["page_idx"] != page - 1:
         raise ValueError(f"Page mismatch in {folder}")
-    blocks = [b for b in pages[0]["blocks"] if b.get("bbox") == box]
+    blocks = [b for b in pages[0]["blocks"] if _bbox_close(b.get("bbox"), box)]
     text = None
     if len(blocks) == 1:
         text = normalized("".join(s["content"] for s in blocks[0]["content"]))

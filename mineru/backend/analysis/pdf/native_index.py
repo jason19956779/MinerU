@@ -71,12 +71,14 @@ def _env_flag_enabled(name: str, default: bool = True) -> bool:
 
 
 def _char_rotation_deg(char_info: Any) -> float:
-    """提取字符书写方向或旋转角度的绝对值。"""
+    """提取字符书写方向或旋转角度相对水平线的最小绝对角度（度）。"""
+    import math
+
     raw_w = char_info.get("writing_angle") if isinstance(char_info, dict) else getattr(char_info, "writing_angle", None)
     raw_r = char_info.get("rotation") if isinstance(char_info, dict) else getattr(char_info, "rotation", None)
-    if raw_w is not None and float(raw_w or 0.0) != 0.0:
-        return abs(float(raw_w))
-    return abs(float(raw_r or 0.0))
+    raw = float(raw_w) if raw_w is not None and float(raw_w or 0.0) != 0.0 else float(raw_r or 0.0)
+    deg = abs(math.degrees(raw)) % 360.0
+    return min(deg, 360.0 - deg)
 
 
 def _is_shattered_kerning_toc(text: str) -> bool:
@@ -137,6 +139,7 @@ def _extract_native_index_block_text(
         return None
 
     visible_count = 0
+    native_alnum_count = 0
     for ch_info in geometry.chars:
         rm = ch_info.get("text_render_mode") if isinstance(ch_info, dict) else getattr(ch_info, "text_render_mode", None)
         vis = ch_info.get("text_is_visible") if isinstance(ch_info, dict) else getattr(ch_info, "text_is_visible", None)
@@ -159,6 +162,7 @@ def _extract_native_index_block_text(
         if is_proprietary_symbol_font_name(extract_char_font_name(ch_info)):
             return None
         visible_count += 1
+        native_alnum_count += sum(1 for c in ch if c.isalnum())
 
     if visible_count < 4:
         return None
@@ -201,6 +205,40 @@ def _extract_native_index_block_text(
         return None
     if _is_shattered_kerning_toc(cleaned):
         return None
+    if _env_flag_enabled("MINERU_NATIVE_TABLE_STRICT_GATE", default=False):
+        cleaned_alnum_count = sum(1 for c in cleaned if c.isalnum())
+        if native_alnum_count >= 20 and (cleaned_alnum_count / native_alnum_count) < 0.90:
+            return None
+        row_groups: list[list[Any]] = []
+        sorted_spans = sorted(
+            [sp for sp in filled if getattr(sp, "content", "") and getattr(sp, "bbox", None)],
+            key=lambda sp: ((sp.bbox[1] + sp.bbox[3]) / 2.0, sp.bbox[0]),
+        )
+        for sp in sorted_spans:
+            cy = (sp.bbox[1] + sp.bbox[3]) / 2.0
+            rh = max(1.0, sp.bbox[3] - sp.bbox[1])
+            if row_groups:
+                prev = row_groups[-1][-1]
+                pcy = (prev.bbox[1] + prev.bbox[3]) / 2.0
+                prh = max(1.0, prev.bbox[3] - prev.bbox[1])
+                if abs(cy - pcy) <= 0.5 * max(rh, prh):
+                    row_groups[-1].append(sp)
+                    continue
+            row_groups.append([sp])
+        gutter_rows = 0
+        block_w = bx1 - bx0
+        for row in row_groups:
+            row.sort(key=lambda sp: sp.bbox[0])
+            for left_sp, right_sp in zip(row, row[1:]):
+                if (
+                    right_sp.bbox[0] - left_sp.bbox[2] >= 0.12 * block_w
+                    and len(re.findall(r"[A-Za-z]{2,}", str(left_sp.content))) >= 2
+                    and len(re.findall(r"[A-Za-z]{2,}", str(right_sp.content))) >= 2
+                ):
+                    gutter_rows += 1
+                    break
+        if gutter_rows >= 4:
+            return None
     return cleaned
 
 

@@ -107,6 +107,40 @@ def test_equation_retry_logic_and_sync_async_paths(monkeypatch: pytest.MonkeyPat
     assert disabled_batch[0][0]["content"] == bad
 
 
+def test_equation_retry_negative_controls() -> None:
+    """Ported from test_hybrid_limits.py without lab imports."""
+    source = r"B(\{x_j\}_{j=3}^{=3}),"
+    target = r"B(\{x_j\}_{j=3}^{7}),"
+    assert is_suspicious_equation_limit(source) is True
+    assert apply_corrected_equation_limit(source, target, "7") == target
+
+    old = r"\operatorname{Func}" + source[1:]
+    new = r"\mathrm{Func}" + target[1:]
+    assert apply_corrected_equation_limit(old, new, "7") == r"\operatorname{Func}" + target[1:]
+    assert apply_corrected_equation_limit(old, new.replace("Func", "Other"), "7") == old
+
+    assert is_suspicious_equation_limit(target) is False
+    assert is_suspicious_equation_limit(source.replace("=3}^", "=2}^")) is False
+    assert is_suspicious_equation_limit(source + source) is False
+    assert is_suspicious_equation_limit(r"x_{j=3}^{=3}") is False
+    for other in (target.replace("7", "8"), target.replace("7", "17"), target[:-1], target.replace("x", "y"), "", source):
+        assert apply_corrected_equation_limit(source, other, "7") == source
+
+
+def _glyph(value: str, x: float, y: float) -> dict[str, Any]:
+    return {"origin": (x, y), "bbox": [x, y - 8, x + 4, y + 2], "char": value}
+
+
+@pytest.mark.parametrize("extra", [_glyph("3", 17, 14), _glyph("-", 18, 15), _glyph("}", 9, 22)])
+def test_equation_retry_rejects_ambiguous_native_source(extra: dict[str, Any]) -> None:
+    chars = [_glyph("}", 10, 20), _glyph("7", 14, 15), _glyph("3", 17, 23)]
+    assert extract_native_upper_digit(chars) == "7"
+    assert extract_native_upper_digit([*chars, extra]) is None
+    assert extract_native_upper_digit([{**c, "rotation": 90} for c in chars]) is None
+    assert extract_native_upper_digit([chars[0], chars[2]]) is None
+    assert extract_native_upper_digit([chars[0], {**chars[1], "is_generated": True}]) is None
+
+
 def test_aio_doc_analyze_forwards_hybrid_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     from mineru.backend import analyze as analyze_mod
     from mineru.backend.analysis.contracts import AnalysisResult

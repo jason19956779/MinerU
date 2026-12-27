@@ -1220,6 +1220,43 @@ def test_hybrid_tier_routes_through_parse_client_and_rejects_images(
     assert client.parse_file.await_args.kwargs["ocr_mode"] == ("ocr" if force_ocr else "auto")
 
 
+def test_build_gradio_app_preferred_tier_hybrid_and_fallback(tmp_path: Path) -> None:
+    """preferred_tier='hybrid' selects Hybrid when advertised and falls back cleanly otherwise."""
+    tiers = ("flash", "basic", "standard", "advanced", "hybrid")
+    capabilities = V1ServerCapabilities("http://localhost:1", tiers, ("zip",), ("upload",))
+    demo = build_gradio_app(
+        Mock(), capabilities, output_root=tmp_path / "out1", enable_example=False, preferred_tier="hybrid"
+    )
+    slider = next(block for block in demo.blocks.values() if block.__class__.__name__ == "Slider")
+    label = next(block for block in demo.blocks.values() if "mineru-tier-control" in (block.elem_classes or []))
+    preference = next(
+        block
+        for block in demo.blocks.values()
+        if block.__class__.__name__ == "Textbox" and isinstance(block.value, str) and '"locked"' in block.value
+    )
+    hybrid_idx = tiers.index("hybrid")
+    assert slider.value == hybrid_idx
+    assert label.value == hybrid_idx
+    assert label.props["selected_tier"] == "hybrid"
+    assert json.loads(preference.value) == {"tier": "hybrid", "locked": False}
+
+    # When hybrid is unavailable, fall back to standard default.
+    caps_no_hybrid = V1ServerCapabilities("http://localhost:1", ("flash", "standard"), ("zip",), ("upload",))
+    demo_fb = build_gradio_app(
+        Mock(), caps_no_hybrid, output_root=tmp_path / "out2", enable_example=False, preferred_tier="hybrid"
+    )
+    slider_fb = next(block for block in demo_fb.blocks.values() if block.__class__.__name__ == "Slider")
+    label_fb = next(block for block in demo_fb.blocks.values() if "mineru-tier-control" in (block.elem_classes or []))
+    pref_fb = next(
+        block
+        for block in demo_fb.blocks.values()
+        if block.__class__.__name__ == "Textbox" and isinstance(block.value, str) and '"locked"' in block.value
+    )
+    assert slider_fb.value == 1
+    assert label_fb.props["selected_tier"] == "standard"
+    assert json.loads(pref_fb.value) == {"tier": "standard", "locked": False}
+
+
 def test_build_gradio_app_exposes_html_tab_and_download_menu(tmp_path: Path) -> None:
     """验证新 UI 不引入旧 backend 控件，并注册 HTML 标签和下载事件。"""
     capabilities = V1ServerCapabilities(
@@ -1291,7 +1328,7 @@ def test_build_gradio_app_exposes_html_tab_and_download_menu(tmp_path: Path) -> 
         (tuple(reversed(tiers)), tiers.index(default), default, max(1, len(tiers) - 1))
         for size in range(1, len(TIERS) + 1)
         for tiers in combinations(TIERS, size)
-        for default in [next(tier for tier in ("standard", "basic", "flash", "advanced", "hybrid") if tier in tiers)]
+        for default in [next(tier for tier in ("hybrid", "standard", "basic", "flash", "advanced") if tier in tiers)]
     ],
 )
 def test_gradio_tier_slider_uses_available_tiers_and_preserves_selection(

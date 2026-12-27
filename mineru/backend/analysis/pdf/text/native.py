@@ -1477,9 +1477,8 @@ def _compose_overlapping_spacing_diacritic(base: Char, modifier: Char) -> Char |
     merged = dict(base)
     merged["char"] = composed
     base_index = base.get("char_idx")
-    modifier_index = modifier.get("char_idx")
-    if isinstance(base_index, int) and isinstance(modifier_index, int):
-        merged["char_idx"] = min(base_index, modifier_index)
+    if isinstance(base_index, int):
+        merged["char_idx"] = base_index
     return cast(Char, merged)
 
 

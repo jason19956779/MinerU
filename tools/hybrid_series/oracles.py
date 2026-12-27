@@ -19,9 +19,24 @@ _SPACED_DEC_RE = re.compile(r"\d\s+\.\s+\d")
 _SPACED_DIGIT_RE = re.compile(r"\d\s+\d|\d\s*\.\s+\d|\d\s+\.\s*\d")
 _HYPHEN_SPACE_RE = re.compile(r"[A-Za-z]{2,}-\s+(?!(?:and|or|to|vs|versus)\b)[a-z]{2,}")
 _SHATTERED_SMALLCAPS_RE = re.compile(r"\b(?:[A-Za-z]\s+){3,}[A-Za-z]\b")
-_NUM_TOKEN_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
+_MATRIX_OR_TEXT_ENV_RE = re.compile(
+    r"\\begin\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|array|cases)\}.*?\\end\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|array|cases)\}"
+    r"|\\text\{[^{}]*\}",
+    re.DOTALL,
+)
+_NUM_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[-\u2212](?=\d|\.\d)(?:\d+(?:[.,]\d+)?|\.\d+)%?(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_.])(?:\d+(?:[.,]\d+)?|\.\d+)%?(?![A-Za-z0-9_])"
+)
+
+
+def _strip_matrix_and_text_envs(expr: str) -> str:
+    return _MATRIX_OR_TEXT_ENV_RE.sub(" ", expr)
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
-_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+_ALNUM_RE = re.compile(r"[^\W_]", re.UNICODE)
+_LEFT_CMD_RE = re.compile(r"(?<!\\)(?:\\\\)*\\left\b")
+_RIGHT_CMD_RE = re.compile(r"(?<!\\)(?:\\\\)*\\right\b")
+_UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)(?:\\\\)*\$")
 _DETAILS_RE = re.compile(r"<details\b[^>]*>(.*?)</details>", re.IGNORECASE | re.DOTALL)
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _NUM_HEADING_RE = re.compile(r"^(\d+(?:\.\d+)*|[A-Z](?:\.\d+)+)(?:[.)]\s+|\s+)(?=\S)")
@@ -115,6 +130,10 @@ def _iter_visible_text_units_with_segments(
                     if ctype.endswith(("_caption", "_footnote")):
                         segs, math_list = _plain_segments_from_spans(getattr(child, "content", []))
                         units.append((page_idx, bidx, ctype, segs, math_list))
+                    elif ctype == "table_body":
+                        raw_html = str(getattr(child, "content", "") or "")
+                        stripped = _TAG_STRIP_RE.sub(" ", raw_html)
+                        units.append((page_idx, bidx, ctype, [stripped] if stripped.strip() else [], []))
                 continue
             if btype == "list":
                 for child in getattr(block, "content", []) or []:
@@ -167,6 +186,10 @@ def _has_unbalanced_latex(expr: str) -> bool:
     for opener, closer in _UNBALANCED_OPEN_CLOSE:
         if expr.count(opener) != expr.count(closer):
             return True
+    if len(_LEFT_CMD_RE.findall(expr)) != len(_RIGHT_CMD_RE.findall(expr)):
+        return True
+    if _UNESCAPED_DOLLAR_RE.search(expr) is not None:
+        return True
     return False
 
 
@@ -219,7 +242,7 @@ def audit_text_defects(middle_json: Any, markdown_text: str) -> dict[str, Any]:
                     inline_spaced_decimal_count += 1
                     block_has_defect = True
                     _record("spaced_decimal", page_idx, bidx, expr)
-                if _SPACED_DIGIT_RE.search(expr):
+                if _SPACED_DIGIT_RE.search(_strip_matrix_and_text_envs(expr)):
                     inline_spaced_digit_count += 1
                     block_has_defect = True
                     _record("spaced_digit", page_idx, bidx, expr)
@@ -234,7 +257,7 @@ def audit_text_defects(middle_json: Any, markdown_text: str) -> dict[str, Any]:
                     inline_spaced_decimal_count += 1
                     block_has_defect = True
                     _record("spaced_decimal", page_idx, bidx, expr)
-                if _SPACED_DIGIT_RE.search(expr):
+                if _SPACED_DIGIT_RE.search(_strip_matrix_and_text_envs(expr)):
                     inline_spaced_digit_count += 1
                     block_has_defect = True
                     _record("spaced_digit", page_idx, bidx, expr)
@@ -268,7 +291,12 @@ def audit_text_defects(middle_json: Any, markdown_text: str) -> dict[str, Any]:
                 cid_pattern_count += len(cid_hits)
                 block_has_defect = True
                 _record("cid", page_idx, bidx, text)
-            if btype != "code_body":
+            if btype == "table_body":
+                if _SPACED_DEC_RE.search(text):
+                    inline_spaced_decimal_count += 1
+                    block_has_defect = True
+                    _record("spaced_decimal", page_idx, bidx, text)
+            elif btype != "code_body":
                 hyphen_hits: list[str] = []
                 shattered_hits: list[str] = []
                 for seg in segments:
@@ -648,11 +676,12 @@ def _extract_bbox_text(pdf_doc: Any, page_idx: int, bbox: list[float]) -> str:
         cx = ((bx0 + bx1) / 2.0) / float(pw)
         cy = ((by0 + by1) / 2.0) / float(ph)
         if x0 <= cx <= x1 and y0 <= cy <= y1:
-            raw_ang = float(ch_info.get("writing_angle") or 0.0)
-            if ch_info.get("writing_angle") is not None and raw_ang != 0.0 and abs(raw_ang) <= 2.0 * math.pi + 0.05:
-                ang_deg = abs(math.degrees(raw_ang)) % 180.0
+            if ch_info.get("writing_angle") is not None:
+                ang_deg = abs(math.degrees(float(ch_info["writing_angle"]))) % 180.0
+            elif ch_info.get("rotation") is not None:
+                ang_deg = abs(math.degrees(float(ch_info["rotation"]))) % 180.0
             else:
-                ang_deg = abs(float(ch_info.get("rotation") or raw_ang)) % 180.0
+                ang_deg = 0.0
             vertical = 45.0 <= ang_deg <= 135.0
             kept.append((int(ch_info.get("char_idx", 0)), bx0, by0, bx1, by1, vertical, str(ch_info.get("char") or "")))
     kept.sort(key=lambda t: t[0])
@@ -988,6 +1017,7 @@ def evaluate_captured_model_json(
     resolved_mode: str = "txt",
     include_shaded_containers: bool = True,
     enable_stage1b_roles: bool = True,
+    continuation_resolver: Any | None = None,
 ) -> dict[str, Any]:
     """Run all deterministic oracles against a captured ModelJson and optional source PDF."""
     from docvortex.document.pdf import PDFDocument
@@ -1018,11 +1048,12 @@ def evaluate_captured_model_json(
 
         middle, report = project_hybrid_middle_json(
             model,
-            continuation_resolver=None,
+            continuation_resolver=continuation_resolver,
             resolver_mode="hybrid",
             page_containers=page_containers,
             enable_stage1b_roles=enable_stage1b_roles,
             pdf_outline=pdf_outline,
+            pdf_document=pdf_doc if resolved_mode == "txt" else None,
         )
         default_md = render_markdown(middle, mode=RenderMode.DEFAULT)
         full_md = render_markdown(middle, mode=RenderMode.FULL)
@@ -1057,6 +1088,48 @@ def evaluate_captured_model_json(
             pdf_doc.close()
 
 
+def compute_pareto_vector(eval_result: dict[str, Any], *, elapsed_s: float | None = None) -> dict[str, Any]:
+    """Summarize an oracle evaluation result into explicit O1-O8 axes (None = unscored)."""
+    td = eval_result.get("text_defects") or {}
+    cons = eval_result.get("conservation") or {}
+    tbl = eval_result.get("tables") or {}
+    ro = eval_result.get("reading_order") or {}
+    vis = eval_result.get("visuals") or {}
+    return {
+        "O1_prose": {
+            "ctrl_chars": td.get("ctrl_char_count"),
+            "pua_chars": td.get("pua_char_count"),
+            "cid_patterns": td.get("cid_pattern_count"),
+            "hyphen_space_artifacts": td.get("hyphen_space_artifact_count"),
+            "shattered_smallcaps": td.get("shattered_smallcaps_count"),
+        },
+        "O2_math": {
+            "display_empty": td.get("display_empty_count"),
+            "spaced_decimals": td.get("inline_spaced_decimal_count"),
+            "spaced_digits": td.get("inline_spaced_digit_count"),
+            "unbalanced_latex": td.get("unbalanced_latex_delimiter_count"),
+        },
+        "O3_tables": {
+            "total": tbl.get("tables_total"),
+            "non_rectangular": tbl.get("non_rectangular_tables"),
+            "malformed": tbl.get("malformed_tables"),
+            "min_numeric_recall": tbl.get("min_numeric_recall"),
+        },
+        "O4_structure_order": {
+            "order_violations": ro.get("order_violations"),
+            "unowned_captions": vis.get("unowned_captions"),
+            "headings": eval_result.get("headings"),
+        },
+        "O5_chrome_separation": {
+            "default_missing_body_blocks": cons.get("default_missing_body_blocks"),
+            "full_missing_blocks": cons.get("full_missing_blocks"),
+        },
+        "O6_generalization": None,
+        "O7_latency_s": elapsed_s,
+        "O8_determinism": None,
+    }
+
+
 __all__ = [
     "audit_heading_hierarchy",
     "audit_markdown_conservation",
@@ -1066,5 +1139,6 @@ __all__ = [
     "audit_text_defects",
     "audit_visual_grounding",
     "check_deterministic_parity",
+    "compute_pareto_vector",
     "evaluate_captured_model_json",
 ]

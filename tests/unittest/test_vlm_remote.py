@@ -281,9 +281,13 @@ def hybrid_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     """隔离本地神经模型，保留真实 PDF 准备、窗口、HTTP VLM 和 Middle JSON 后处理。"""
     from mineru.backend.analysis.pdf import pipeline, window
 
+    from types import SimpleNamespace
+
     context = MagicMock()
     context.device = "cpu"
-    context.layout_model.batch_predict.return_value = [[{"bbox": [20, 20, 250, 80], "label": "text"}]]
+    context.layout_model = SimpleNamespace(
+        batch_predict=MagicMock(return_value=[[{"bbox": [20, 20, 250, 80], "label": "text"}]]),
+    )
     monkeypatch.setattr(
         hybrid_runtime,
         "HybridLocalModelContextSingleton",
@@ -311,6 +315,19 @@ def hybrid_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(window, "_process_text_and_formulas", retain_vlm_text)
     monkeypatch.setattr(stage_ocr, "_apply_seal_ocr", lambda *args: None)
     monkeypatch.setattr(api_server, "ensure_tier_runtime_dependencies", lambda tier, **kwargs: None)
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: None)
+    class _ResolverStub:
+        continue_threshold = 0.5
+        separate_threshold = 0.5
+
+        def __call__(self, _candidate: object) -> str:
+            return "continue"
+
+    resolver_stub = _ResolverStub()
+    monkeypatch.setattr(
+        "mineru.backend.postprocess.paragraph_continuation.get_sat_onnx_resolver",
+        lambda: resolver_stub,
+    )
 
 
 def _pdf_input(tmp_path: Path) -> Path:
@@ -340,7 +357,7 @@ def test_python_parse_uses_global_remote_vlm(
         Image.new("RGB", (300, 200), "white").save(source)
     result = asyncio.run(parse_async(source, ocr_mode="ocr")) if async_mode else parse(source, ocr_mode="ocr")
     assert result.middle_json.metadata.file_suffix == "pdf"
-    assert result.middle_json.extensions["mineru"]["tier"] == "standard"
+    assert result.middle_json.extensions["mineru"]["tier"] == ("standard" if image_input else "hybrid")
     assert result.middle_json.pages[0].page_idx == 0
     assert "Remote VLM text" in result.markdown()
     assert any(request[2] is not None for request in openai_server.requests)

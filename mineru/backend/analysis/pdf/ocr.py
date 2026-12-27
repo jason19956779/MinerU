@@ -6,6 +6,7 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass
+import math
 import os
 import re
 from typing import TYPE_CHECKING, Any, Literal
@@ -156,12 +157,12 @@ def _native_ocr_det_bypass_enabled() -> bool:
 
 
 def _char_rotation_deg(char_info: Any) -> float:
-    """提取字符书写方向或旋转角度的绝对值。"""
+    """提取字符书写方向或旋转角度相对水平线的最小绝对角度（度）。"""
     raw_w = char_info.get("writing_angle") if isinstance(char_info, dict) else getattr(char_info, "writing_angle", None)
     raw_r = char_info.get("rotation") if isinstance(char_info, dict) else getattr(char_info, "rotation", None)
-    if raw_w is not None and float(raw_w or 0.0) != 0.0:
-        return abs(float(raw_w))
-    return abs(float(raw_r or 0.0))
+    raw = float(raw_w) if raw_w is not None and float(raw_w or 0.0) != 0.0 else float(raw_r or 0.0)
+    deg = abs(math.degrees(raw)) % 360.0
+    return min(deg, 360.0 - deg)
 
 
 def _boxes_intersect(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
@@ -268,35 +269,33 @@ def _partition_native_txt_ocr_det_blocks(
             if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
                 mfd_pixel_boxes.append(tuple(float(v) for v in raw_box))
 
-        pdf_lines = get_lines_from_chars(geometry.chars)
-        parsed_lines: list[tuple[float, float, float, float, str]] = []
-        for pdf_line in pdf_lines:
-            rb = pdf_line.get("bbox")
-            rb = getattr(rb, "bbox", rb)
-            if not isinstance(rb, (list, tuple)) or len(rb) != 4:
-                continue
-            lx0, ly0, lx1, ly1 = (float(v) for v in rb)
-            if lx1 > lx0 and ly1 > ly0:
-                line_text = "".join(str(part.get("text", "") or "") for part in pdf_line.get("spans", []))
-                parsed_lines.append((lx0, ly0, lx1, ly1, line_text))
-
-        vis_chars: list[tuple[float, float, float]] = []
+        visible_raw_with_center: list[tuple[Any, float, float]] = []
+        vis_chars: list[tuple[float, float, float, float, bool]] = []
         for ch_info in geometry.chars:
             rm = ch_info.get("text_render_mode") if isinstance(ch_info, dict) else getattr(ch_info, "text_render_mode", None)
             is_vis = ch_info.get("text_is_visible") if isinstance(ch_info, dict) else getattr(ch_info, "text_is_visible", None)
             if rm in (3, 7) or is_vis is False:
-                continue
-            ch = str((ch_info.get("char") if isinstance(ch_info, dict) else getattr(ch_info, "char", "")) or "")
-            if not ch or ch.isspace():
                 continue
             rb = ch_info.get("bbox") if isinstance(ch_info, dict) else getattr(ch_info, "bbox", None)
             if hasattr(rb, "bbox"):
                 rb = rb.bbox
             if not isinstance(rb, (list, tuple)) or len(rb) != 4:
                 continue
-            cx = (float(rb[0]) + float(rb[2])) / 2.0
-            cy = (float(rb[1]) + float(rb[3])) / 2.0
-            vis_chars.append((cx, cy, _char_rotation_deg(ch_info)))
+            x0, y0, x1, y1 = float(rb[0]), float(rb[1]), float(rb[2]), float(rb[3])
+            cx = (x0 + x1) / 2.0
+            cy = (y0 + y1) / 2.0
+            visible_raw_with_center.append((ch_info, cx, cy))
+            ch = str((ch_info.get("char") if isinstance(ch_info, dict) else getattr(ch_info, "char", "")) or "")
+            if not ch or ch.isspace():
+                continue
+            ch_h = max(0.0, y1 - y0)
+            map_err = bool(
+                ch_info.get("unicode_map_error") if isinstance(ch_info, dict) else getattr(ch_info, "unicode_map_error", False)
+            )
+            is_corrupt = map_err or any(
+                0xE000 <= ord(c) <= 0xF8FF or (ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F for c in ch
+            )
+            vis_chars.append((cx, cy, _char_rotation_deg(ch_info), ch_h, is_corrupt))
 
         remaining_blocks: list[dict[str, Any]] = []
         for block in page_blocks:
@@ -321,26 +320,52 @@ def _partition_native_txt_ocr_det_blocks(
                 continue
 
             bx0, by0, bx1, by1 = ub[0] * page_w, ub[1] * page_h, ub[2] * page_w, ub[3] * page_h
-            block_chars = [(cx, cy, rot) for cx, cy, rot in vis_chars if bx0 <= cx <= bx1 and by0 <= cy <= by1]
-            if not block_chars or any(rot > 0.1 for _, _, rot in block_chars):
+            block_chars = [item for item in vis_chars if bx0 <= item[0] <= bx1 and by0 <= item[1] <= by1]
+            if not block_chars or any(rot > 0.1 or is_corrupt for _, _, rot, _, is_corrupt in block_chars):
                 remaining_blocks.append(block)
                 continue
 
+            block_raw_chars = [ch_info for ch_info, cx, cy in visible_raw_with_center if bx0 <= cx <= bx1 and by0 <= cy <= by1]
+            pdf_lines = get_lines_from_chars(block_raw_chars)
             clipped: list[tuple[float, float, float, float, str]] = []
-            for lx0, ly0, lx1, ly1, line_text in parsed_lines:
+            for pdf_line in pdf_lines:
+                rb = pdf_line.get("bbox")
+                rb = getattr(rb, "bbox", rb)
+                if not isinstance(rb, (list, tuple)) or len(rb) != 4:
+                    continue
+                lx0, ly0, lx1, ly1 = (float(v) for v in rb)
+                if lx1 <= lx0 or ly1 <= ly0:
+                    continue
+                line_text = "".join(str(part.get("text", "") or "") for part in pdf_line.get("spans", []))
                 ix0, iy0 = max(lx0, bx0), max(ly0, by0)
                 ix1, iy1 = min(lx1, bx1), min(ly1, by1)
-                if ix1 > ix0 and iy1 > iy0 and (iy1 - iy0) >= 0.35 * (ly1 - ly0):
+                if (
+                    ix1 > ix0
+                    and iy1 > iy0
+                    and (iy1 - iy0) >= 0.35 * (ly1 - ly0)
+                    and any(ix0 <= cx <= ix1 and iy0 <= cy <= iy1 for cx, cy, _, _, _ in block_chars)
+                ):
                     clipped.append((ix0, iy0, ix1, iy1, line_text))
             if not clipped:
                 remaining_blocks.append(block)
                 continue
 
+            from statistics import median
+
+            char_heights = [ch_h for _, _, _, ch_h, _ in block_chars if ch_h > 0]
+            if char_heights:
+                med_h = median(char_heights)
+                if any((ly1 - ly0) > 2.5 * med_h for _lx0, ly0, _lx1, ly1, _lt in clipped):
+                    remaining_blocks.append(block)
+                    continue
+
             if _has_tracked_smallcaps_risk(clipped):
                 remaining_blocks.append(block)
                 continue
 
-            covered = sum(1 for cx, cy, _ in block_chars if any(c[0] <= cx <= c[2] and c[1] <= cy <= c[3] for c in clipped))
+            covered = sum(
+                1 for cx, cy, _, _, _ in block_chars if any(c[0] <= cx <= c[2] and c[1] <= cy <= c[3] for c in clipped)
+            )
             if covered / len(block_chars) < 0.95:
                 remaining_blocks.append(block)
                 continue

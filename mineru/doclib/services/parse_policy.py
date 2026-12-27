@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...filetypes import IMAGE_EXTENSIONS
 from ...parser.page_range import expand_page_range, parse_page_range_set
 from ...types import Tier, select_default_quality_tier, select_parsing_rule_tier
 from ..rows import ParseRow
@@ -16,10 +17,17 @@ def default_parse_range(page_count: int | None) -> str:
     return "1"
 
 
-def resolve_parsing_rule_default_tier(*, health: ParseServerHealth, remote: bool = False) -> Tier:
+def _filter_tiers_for_ext(supported: list[str] | tuple[str, ...] | set[str], ext: str | None) -> list[str]:
+    """图片文件不支持 hybrid 档位，选择默认档位时按后缀过滤。"""
+    if ext is not None and ext.lower().lstrip(".") in IMAGE_EXTENSIONS:
+        return [tier for tier in supported if tier != "hybrid"]
+    return list(supported)
+
+
+def resolve_parsing_rule_default_tier(*, health: ParseServerHealth, remote: bool = False, ext: str | None = None) -> Tier:
     """后台规则沿用可用质量档位降级到 Flash 的既有策略。"""
     supported = health.remote.probe.tiers if remote else health.local.probe.tiers
-    return select_parsing_rule_tier(supported)
+    return select_parsing_rule_tier(_filter_tiers_for_ext(supported, ext))
 
 
 def page_range_covered(request_page_range: str, done_batches: list[ParseRow]) -> bool:
@@ -42,10 +50,10 @@ def page_range_uncovered(request_page_range: str, done_batches: list[ParseRow]) 
     return needed_page_numbers - covered_page_numbers
 
 
-def resolve_default_tier(*, health: ParseServerHealth, remote: bool = False) -> Tier:
+def resolve_default_tier(*, health: ParseServerHealth, remote: bool = False, ext: str | None = None) -> Tier:
     """按健康信息选择默认质量档位，并保留认证及无引擎错误。"""
     probe = health.remote.probe if remote else health.local.probe
-    supported = probe.tiers
+    supported = _filter_tiers_for_ext(probe.tiers, ext)
     selected = select_default_quality_tier(supported)
     if selected is not None:
         return selected
@@ -62,12 +70,16 @@ def resolve_default_tier(*, health: ParseServerHealth, remote: bool = False) -> 
             "parse_server.local.self_hosted_api_key",
         )
     actions = ["start a local parse-server"]
-    if not remote and health.remote.probe.healthy and select_default_quality_tier(health.remote.probe.tiers) is not None:
+    if (
+        not remote
+        and health.remote.probe.healthy
+        and select_default_quality_tier(_filter_tiers_for_ext(health.remote.probe.tiers, ext)) is not None
+    ):
         actions.append("use --remote")
     actions.append("explicitly pass --tier flash for text-only preview")
     raise ParseFailure(
         "quality_tier_unavailable",
-        f"No basic, standard, or advanced engine available. You can {_format_action_list(actions)}.",
+        f"No basic, standard, advanced, or hybrid engine available. You can {_format_action_list(actions)}.",
     )
 
 

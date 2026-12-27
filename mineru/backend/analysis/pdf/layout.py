@@ -135,7 +135,7 @@ _PAGE_NOTE_HEADING_CUE = re.compile(
 
 @dataclass(frozen=True)
 class _PageNoteEvidence:
-    """Independent PDF text and vector evidence for bottom page-note detection."""
+    """保存用于页脚注释检测的独立 PDF 文本与矢量证据。"""
 
     horizontal_rules: tuple[BBox, ...] = ()
     body_char_height: float | None = None
@@ -143,6 +143,7 @@ class _PageNoteEvidence:
 
 
 def _matching_regions(bbox: BBox, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """返回另一布局检测结果中与目标框高度重叠的区域列表。"""
     return [
         block
         for block in blocks
@@ -153,6 +154,7 @@ def _matching_regions(bbox: BBox, blocks: list[dict[str, Any]]) -> list[dict[str
 
 
 def _block_plain_text(block: dict[str, Any]) -> str:
+    """提取块内纯文本内容并去除首尾空白。"""
     content = block.get("content")
     if isinstance(content, str):
         return content.strip()
@@ -162,12 +164,14 @@ def _block_plain_text(block: dict[str, Any]) -> str:
 
 
 def _previous_bbox(index: int, blocks: list[dict[str, Any]]) -> BBox | None:
+    """返回当前索引前最近一个有效块的归一化边界框。"""
     if index <= 0:
         return None
     return normalize_bbox(blocks[index - 1].get("bbox"))
 
 
 def _has_rule_above(box: BBox, above: BBox | None, rules: Sequence[BBox]) -> bool:
+    """判断候选页脚注释区域上方是否存在水平分隔线。"""
     same_column_above = above is not None and min(above[2], box[2]) > max(above[0], box[0])
     for rule in rules:
         if rule[1] > box[1] + 0.005 or box[1] - rule[3] > PAGE_NOTE_RULE_MAX_GAP:
@@ -188,6 +192,7 @@ def _has_independent_note_evidence(
     *,
     allow_heading_cue: bool,
 ) -> bool:
+    """校验候选块是否具有独立于单一检测器的页脚注释证据。"""
     text = _block_plain_text(block)
     if text and (_PAGE_NOTE_MARKER_CUE.match(text) or (allow_heading_cue and _PAGE_NOTE_HEADING_CUE.match(text))):
         return True
@@ -211,6 +216,7 @@ def _has_footer_below(
     blocks: list[dict[str, Any]],
     candidates: Mapping[int, tuple[str, BBox]],
 ) -> bool:
+    """判断候选页脚注释块下方是否存在页脚区域。"""
     if index + 1 >= len(blocks):
         return False
     following = blocks[index + 1]
@@ -229,6 +235,7 @@ def _returns_left(
     blocks: list[dict[str, Any]],
     candidates: Mapping[int, tuple[str, BBox]],
 ) -> bool:
+    """判断后续块是否回折到左侧列起点。"""
     if index <= 0 or not _has_footer_below(index, box, blocks, candidates):
         return False
     previous = blocks[index - 1]
@@ -242,6 +249,7 @@ def _returns_left(
 
 
 def _notes_form_cluster(box_a: BBox, box_b: BBox) -> bool:
+    """判断候选页脚注释列表在垂直间距与对齐上是否形成连续簇。"""
     gap = box_b[1] - box_a[3]
     return (
         abs(box_a[0] - box_b[0]) < 0.01
@@ -254,6 +262,7 @@ def _notes_form_cluster(box_a: BBox, box_b: BBox) -> bool:
 def _find_bottom_note_candidates(
     blocks: list[dict[str, Any]], layout: list[dict[str, Any]]
 ) -> dict[int, tuple[str, BBox]]:
+    """扫描页面底部筛选潜在的页脚注释候选块。"""
     candidates: dict[int, tuple[str, BBox]] = {}
     for index, block in enumerate(blocks):
         if block.get("type") != BlockType.TEXT:
@@ -279,7 +288,7 @@ def _restore_page_note_types(
     *,
     evidence: _PageNoteEvidence | None = None,
 ) -> None:
-    """Require a distinct bottom note area supported by both detectors and independent cues."""
+    """在双检测器与独立证据共同支持下恢复底部页脚注释块类型。"""
     candidates = _find_bottom_note_candidates(blocks, layout)
     footnote_indices = sorted(index for index, (role, _) in candidates.items() if role == BlockType.PAGE_FOOTNOTE)
     clusters: list[list[int]] = []

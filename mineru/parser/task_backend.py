@@ -72,7 +72,9 @@ class ApiTaskBackend:
                     )
                 except ValueError as exc:
                     invalid_task_request(str(exc), param=f"files.{index}.url")
-        options.tier = resolve_task_tier(options, inputs, set(state.tier_runtime_options))
+        options.tier = resolve_task_tier(
+            options, inputs, set(state.tier_runtime_options), default_tier=state.default_tier
+        )
 
     async def find_upload(self, sha256sum: str, filename: str) -> TaskUpload | None:
         """原子查找并取得缓存租约，准备阶段不会因原文件视图到期丢失字节。"""

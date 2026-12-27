@@ -80,9 +80,75 @@ def test_render_remote_launcher_embeds_env_and_driver() -> None:
     assert "Bundle SHA-256 mismatch" in chunked
 
 
+def _make_synthetic_roots(tmp_path: Path) -> tuple[Path, Path]:
+    """Create minimal synthetic MinerU/DocVortex trees so bundle tests do not depend on benchmark/archive."""
+    docvortex_root = tmp_path / "DocVortex"
+    mineru_root = tmp_path / "MinerU"
+
+    def _touch(path: Path, text: str = "x\n") -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _touch_bytes(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    # DocVortex tree + noise dirs/fixtures that must be excluded.
+    _touch(docvortex_root / "pyproject.toml", "[project]\nname='docvortex'\n")
+    _touch(docvortex_root / "src" / "docvortex" / "postprocess" / "hybrid" / "refinement.py")
+    _touch(docvortex_root / "src" / "docvortex" / "__pycache__" / "junk.pyc")
+    _touch(docvortex_root / "schemas" / "middle.json", "{}")
+    _touch(docvortex_root / "tools" / "helper.py")
+    _touch(docvortex_root / "tests" / "test_sample.py")
+    _touch(docvortex_root / "tests" / "fixtures" / "baige_text_list_continuation.json", "{}")
+    _touch(docvortex_root / "tests" / "fixtures" / "extra_fixture.json", "{}")
+    _touch(docvortex_root / "tests" / "benchmarks" / "bench.py")
+
+    # MinerU tree + noise dirs that must be excluded.
+    for rel in (
+        "pyproject.toml",
+        "downstream/compatibility.toml",
+        "scripts/ci/install_docvortex_from_manifest.py",
+        "tools/step5_prod_qual.py",
+        "tools/colab_remote_driver.py",
+        "tools/hybrid_series/__init__.py",
+        "tools/hybrid_series/score_assignment_review.py",
+        "mineru/backend/analyze.py",
+        "tests/test_mineru.py",
+        "experiment/secret_exp.py",
+        ".git/HEAD",
+        ".venv/bin/python",
+    ):
+        _touch(mineru_root / rel)
+    _touch(mineru_root / "mineru" / "__pycache__" / "cached.pyc")
+
+    # Synthetic dev6 PDFs.
+    dev6_dir = mineru_root / "benchmark" / "archive" / "rc2-final01" / "input"
+    for case in DEFAULT_DEV6_CASES:
+        _touch_bytes(dev6_dir / f"{case}.pdf", f"%PDF-1.4 {case}\n".encode("ascii"))
+
+    # Synthetic g18 plan + 27 PDFs.
+    g18_src = tmp_path / "g18_pdfs"
+    jobs: list[dict[str, str]] = []
+    for idx in range(27):
+        sha12 = f"{idx:012x}"
+        pdf_path = g18_src / f"{sha12}.pdf"
+        _touch_bytes(pdf_path, f"%PDF-1.4 g18-{idx}\n".encode("ascii"))
+        jobs.append(
+            {
+                "sha12": sha12,
+                "sha256": f"{sha12}{'0' * 52}",
+                "suite": "g18",
+                "path": str(pdf_path),
+            }
+        )
+    g18_plan_path = mineru_root / "benchmark" / "archive" / "rc2-g18-01" / "g18_plan.json"
+    _touch(g18_plan_path, json.dumps({"jobs": jobs}))
+    return mineru_root, docvortex_root
+
+
 def test_build_bundle_dev6_contents_and_exclusions(tmp_path: Path) -> None:
-    mineru_root = Path(__file__).resolve().parents[2]
-    docvortex_root = mineru_root.parent / "DocVortex"
+    mineru_root, docvortex_root = _make_synthetic_roots(tmp_path)
     bundle_path = tmp_path / "mineru_dev6.tar.gz"
 
     summary = build_bundle(
@@ -136,8 +202,7 @@ def test_parse_colab_usage_extracts_numeric_fields() -> None:
 
 
 def test_build_bundle_g18_includes_all_27_pdfs(tmp_path: Path) -> None:
-    mineru_root = Path(__file__).resolve().parents[2]
-    docvortex_root = mineru_root.parent / "DocVortex"
+    mineru_root, docvortex_root = _make_synthetic_roots(tmp_path)
     bundle_path = tmp_path / "mineru_g18.tar.gz"
 
     summary = build_bundle(
@@ -161,8 +226,7 @@ def test_build_bundle_g18_includes_all_27_pdfs(tmp_path: Path) -> None:
 
 
 def test_build_bundle_no_tests_excludes_test_trees(tmp_path: Path) -> None:
-    mineru_root = Path(__file__).resolve().parents[2]
-    docvortex_root = mineru_root.parent / "DocVortex"
+    mineru_root, docvortex_root = _make_synthetic_roots(tmp_path)
     bundle_path = tmp_path / "mineru_notests.tar.gz"
 
     summary = build_bundle(

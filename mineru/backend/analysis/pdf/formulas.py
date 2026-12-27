@@ -73,18 +73,56 @@ def _merge_hybrid_formula_number_block(equation_block: dict[str, Any], number_bl
         equation_block[target_key] = tagged_content
 
 
+def _formula_num_geom_match_enabled() -> bool:
+    """判断是否启用公式编号几何 y 轴对齐匹配开关（MINERU_FORMULA_NUM_GEOM_MATCH）。"""
+    import os
+
+    raw = os.getenv("MINERU_FORMULA_NUM_GEOM_MATCH")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _is_y_aligned(eq_block: dict[str, Any], num_block: dict[str, Any]) -> bool:
+    """判断两个归一化边界框在垂直方向上是否满足对齐容差。"""
+    eq_box = _normalize_hybrid_formula_bbox(eq_block.get("bbox"))
+    num_box = _normalize_hybrid_formula_bbox(num_block.get("bbox"))
+    if eq_box is None or num_box is None:
+        return True
+    eq_cy = (eq_box[1] + eq_box[3]) / 2.0
+    num_cy = (num_box[1] + num_box[3]) / 2.0
+    eq_h = max(1e-4, eq_box[3] - eq_box[1])
+    num_h = max(1e-4, num_box[3] - num_box[1])
+    return abs(eq_cy - num_cy) <= max(eq_h, num_h)
+
+
 def optimize_hybrid_formula_number_blocks(page_model_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """合并 Hybrid raw model list 中的 formula_number，并返回新的 block 列表。"""
+    geom_match = _formula_num_geom_match_enabled()
     optimized_blocks: list[dict[str, Any]] = []
     blocks = list(page_model_list)
+    tagged_ids: set[int] = set()
+    reserved_trailing_eq_ids = {
+        id(blocks[i - 1])
+        for i in range(1, len(blocks))
+        if _is_hybrid_formula_number_block(blocks[i])
+        and _is_hybrid_equation_block(blocks[i - 1])
+        and (not geom_match or _is_y_aligned(blocks[i - 1], blocks[i]))
+    }
     for index, block in enumerate(blocks):
         if not _is_hybrid_formula_number_block(block):
             optimized_blocks.append(block)
             continue
 
         prev_block = blocks[index - 1] if index > 0 else None
-        if prev_block and _is_hybrid_equation_block(prev_block):
+        if (
+            prev_block
+            and _is_hybrid_equation_block(prev_block)
+            and id(prev_block) not in tagged_ids
+            and (not geom_match or _is_y_aligned(prev_block, block))
+        ):
             _merge_hybrid_formula_number_block(prev_block, block)
+            tagged_ids.add(id(prev_block))
             continue
 
         next_block = blocks[index + 1] if index + 1 < len(blocks) else None
@@ -92,14 +130,48 @@ def optimize_hybrid_formula_number_blocks(page_model_list: list[dict[str, Any]])
         if (
             next_block
             and _is_hybrid_equation_block(next_block)
+            and id(next_block) not in tagged_ids
             and (next_next_block is None or not _is_hybrid_formula_number_block(next_next_block))
+            and (not geom_match or _is_y_aligned(next_block, block))
         ):
             _merge_hybrid_formula_number_block(next_block, block)
+            tagged_ids.add(id(next_block))
             continue
+
+        if geom_match:
+            candidates = [
+                (abs(((nb[1] + nb[3]) / 2.0) - ((eb[1] + eb[3]) / 2.0)), cand)
+                for cand in blocks
+                if cand is not block
+                and _is_hybrid_equation_block(cand)
+                and id(cand) not in tagged_ids
+                and id(cand) not in reserved_trailing_eq_ids
+                and _is_y_aligned(cand, block)
+                and (nb := _normalize_hybrid_formula_bbox(block.get("bbox"))) is not None
+                and (eb := _normalize_hybrid_formula_bbox(cand.get("bbox"))) is not None
+            ]
+            if candidates:
+                candidates.sort(key=lambda item: item[0])
+                target = candidates[0][1]
+                _merge_hybrid_formula_number_block(target, block)
+                tagged_ids.add(id(target))
+                continue
 
         fallback_block = dict(block)
         fallback_block["type"] = BlockType.TEXT
         optimized_blocks.append(fallback_block)
+
+    from .inline_recognition import despace_display_latex, despace_display_latex_enabled
+
+    if despace_display_latex_enabled():
+        for block in optimized_blocks:
+            if _is_hybrid_equation_block(block):
+                for key in ("latex", "content"):
+                    val = block.get(key)
+                    if isinstance(val, str) and val.strip():
+                        updated = despace_display_latex(val)
+                        if updated != val:
+                            block[key] = updated
     return optimized_blocks
 
 

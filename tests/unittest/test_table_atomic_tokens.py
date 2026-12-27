@@ -245,7 +245,10 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
     archive_path = build_task_output(result, ["default"], tmp_path / "task")
     with zipfile.ZipFile(archive_path) as archive:
         entries = {name: archive.read(name) for name in archive.namelist() if not name.endswith("/")}
-    assert entries == {str(path.relative_to(directory)): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+    expected_entries = {
+        path.relative_to(directory).as_posix(): path.read_bytes() for path in directory.rglob("*") if path.is_file()
+    }
+    assert entries == expected_entries
     image_entries = [value for name, value in entries.items() if name.startswith("images/")]
     assert image_entries == [expected_bytes]
     saved = ParseResult.from_json(entries["middle_json.json"].decode())

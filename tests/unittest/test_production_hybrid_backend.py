@@ -83,6 +83,7 @@ def test_postprocess_document_routes_hybrid_vs_standard(monkeypatch: pytest.Monk
         resolver_mode: str = "hybrid",
         page_containers: Any = None,
         pdf_document: Any = None,
+        ocr_page_indices: Any = None,
     ) -> tuple[Any, dict[str, Any]]:
         assert continuation_resolver is fake_resolver
         assert resolver_mode == "hybrid"

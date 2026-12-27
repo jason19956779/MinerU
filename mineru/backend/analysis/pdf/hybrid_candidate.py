@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
 from docvortex.document.pdf import PDFDocument, PDFPageTextGeometry
+from docvortex.document.pdf.layout import plan_caption_split
 from docvortex.geometry import normalize_bbox
-from docvortex.postprocess.document import model_json_to_middle_json
-from docvortex.postprocess.hybrid import plan_caption_split
-from docvortex.schema import ModelJson
 from loguru import logger
 from PIL.Image import Image
 
@@ -22,7 +21,11 @@ from ....model.vlm.contracts import VlmPredictor
 from ....types import BlockType
 from ....utils.async_utils import drain_future, run_sync
 from ....utils.timing import stage_timer
-from ....version import __version__ as mineru_version
+from .corrupt_txt_escalation import (
+    aio_escalate_corrupt_txt_blocks,
+    corrupt_txt_vlm_escalation_enabled,
+    escalate_corrupt_txt_blocks,
+)
 from .dual_tier_ocr import (
     BlockKey,
     FootnoteProbe,
@@ -31,7 +34,24 @@ from .dual_tier_ocr import (
     restore_fast_ocr_blocks,
     restore_footnote_markers,
 )
-from .equation_retry import aio_retry_suspicious_equation_limits, retry_suspicious_equation_limits
+from .equation_retry import (
+    _join_chars_geometrically,
+    aio_retry_suspicious_equation_limits,
+    equation_oracle_v2_enabled,
+    extract_clean_native_equation_invariants,
+    retry_suspicious_equation_limits,
+)
+from .inline_recognition import (
+    crop_has_high_risk_native_chars,
+    despace_unimernet_latex,
+    exp_inline_mode,
+    is_high_risk_inline_output,
+    is_high_risk_inline_output_v2,
+    normalize_inline_text_strict,
+    repair_spaced_inline_macros,
+    wrap_despaced_inline_v2,
+)
+from .table_retry import _extract_normalized_numbers, aio_retry_suspicious_tables, retry_suspicious_tables
 from .images import get_document_render_session
 from .layout_rescue import rescue_borderline_text_blocks
 from .text.content import _fill_native_pdf_text_spans, _group_page_spans_by_block, _lines_to_block_content
@@ -55,6 +75,7 @@ if TYPE_CHECKING:
 
 Record = dict[str, Any]
 _LABEL = re.compile(r"\bFig(?:ure)?\.?\s+(\d+[a-z]?)\s*[:|.]\s+", re.IGNORECASE)
+_HYPHEN_CHARS = frozenset("-\u2010\u2011\u00ad")
 
 
 def _ink(geometry: PDFPageTextGeometry, size: tuple[float, float], caption: list[float]) -> Record:
@@ -104,24 +125,19 @@ def _extract(
             blocks[i]["content"] = [{"type": "text", "content": _lines_to_block_content(lines[i], "caption")}]
     finally:
         image.pil_image.close()
-    model = ModelJson(
-        pages=[blocks],
-        page_index_map=[idx],
-        metadata={"file_suffix": "pdf", "producer": {"name": "mineru", "version": mineru_version}},
-    )
-    projected = model_json_to_middle_json(model).to_dict()["pages"][0]
-    return [
-        {
-            "owner": b["type"],
-            "owner_bbox": b["bbox"],
-            "bbox": child["bbox"],
-            "text": "".join(span["content"] for span in child["content"]),
-        }
-        for b in projected["blocks"]
-        if b["type"] in {"image", "chart"}
-        for child in b["content"]
-        if child["type"] == b["type"] + "_caption"
-    ]
+    pieces: list[Record] = []
+    for vis_idx, cap_idx in ((0, 1), (2, 3)):
+        text = "".join(span["content"] for span in blocks[cap_idx]["content"])
+        if text:
+            pieces.append(
+                {
+                    "owner": blocks[vis_idx]["type"],
+                    "owner_bbox": blocks[vis_idx]["bbox"],
+                    "bbox": blocks[cap_idx]["bbox"],
+                    "text": text,
+                }
+            )
+    return pieces
 
 
 def _segment(
@@ -164,14 +180,23 @@ def _segment(
         if (
             not isinstance(spans, list)
             or not spans
-            or any(s.get("type") != "text" or set(s) - {"content", "type"} for s in spans)
+            or any(
+                s.get("type") != "text" or any(k not in {"content", "type", "styles"} for k in s) or bool(s.get("styles"))
+                for s in spans
+            )
         ):
             continue
         parts = _extract(document, index, cached_geometry, boxes, proposal["rows"], cut, [a, b])
         if len(parts) != 2 or any(not p["text"].strip() for p in parts):
             continue
         original = "".join(s["content"] for s in spans)
-        if sorted("".join(original.split())) != sorted("".join("".join(p["text"].split()) for p in parts)):
+        orig_ns = "".join(original.split())
+        parts_ns = "".join("".join(p["text"].split()) for p in parts)
+        if (
+            sorted(ch for ch in orig_ns if ch not in _HYPHEN_CHARS) != sorted(ch for ch in parts_ns if ch not in _HYPHEN_CHARS)
+            or abs(sum(ch in _HYPHEN_CHARS for ch in orig_ns) - sum(ch in _HYPHEN_CHARS for ch in parts_ns))
+            > len(proposal["rows"])
+        ):
             continue
         left, right = [
             {"type": "caption", "bbox": p["bbox"], "content": [{"type": "text", "content": p["text"]}]} for p in parts
@@ -208,13 +233,13 @@ def _gutter(image: Image, boxes: list[list[float]]) -> float | None:
 
 
 def _ocr_note_number(text: str) -> int | None:
-    """Recognize explicit numeric markers in either OCR or VLM output."""
+    """从 OCR 或 VLM 输出文本中识别显式数字脚注编号。"""
     marker = re.match(r"^(?:\\\(\s*\^\{([1-9][0-9]{0,2})\}\s*\\\)|([1-9][0-9]{0,2}))\s+", text)
     return int(marker[1] or marker[2]) if marker else None
 
 
 def _correct_ocr_note_order(blocks: list[Record]) -> None:
-    """Correct a row-first layout prediction when one numbered note crosses a column."""
+    """当单条编号脚注跨栏时修正按行优先的布局排序结果。"""
     for i in range(len(blocks) - 2):
         tail, lead, following = blocks[i : i + 3]
         if any(b.get("type") != BlockType.PAGE_FOOTNOTE or b.get("angle") for b in (tail, lead, following)):
@@ -240,7 +265,7 @@ def _correct_ocr_note_order(blocks: list[Record]) -> None:
 
 
 def _ocr_segment(predictor: VlmPredictor, image: Image, blocks: list[Record]) -> list[Record]:
-    """Correct OCR layout order and split captions verified by two figure numbers."""
+    """在 OCR 模式下修正布局顺序，并拆分已由双图号验证的相邻图注。"""
     _correct_ocr_note_order(blocks)
     decisions: list[Record] = []
     for i in reversed(range(2, len(blocks))):
@@ -274,6 +299,46 @@ def _ocr_segment(predictor: VlmPredictor, image: Image, blocks: list[Record]) ->
             for text, label, source in zip(texts, labels, expected, strict=True)
         ):
             # Keep the original transcription and use the second pass only to verify ownership.
+            left, right = [{**c, "bbox": box, "content": text} for box, text in zip(targets, expected, strict=True)]
+            blocks[i - 1 : i + 1] = [left, b, right]
+            decision["applied"] = True
+    return decisions
+
+
+async def _aio_ocr_segment(predictor: VlmPredictor, image: Image, blocks: list[Record]) -> list[Record]:
+    """_ocr_segment 的异步实现，使用 aio_batch_extract_with_layout 避免同步阻塞。"""
+    await run_sync(_correct_ocr_note_order, blocks)
+    decisions: list[Record] = []
+    for i in reversed(range(2, len(blocks))):
+        a, b, c = blocks[i - 2 : i + 1]
+        if c.get("type") != "caption" or any(v.get("type") not in {"image", "chart"} for v in (a, b)) or c.get("angle"):
+            continue
+        original = c.get("content") or ""
+        labels = list(_LABEL.finditer(original))
+        if len(labels) != 2 or original[: labels[0].start()].strip() or labels[0][1] == labels[1][1]:
+            continue
+        boxes = [v["bbox"] for v in (a, b, c)]
+        cut = await run_sync(_gutter, image, boxes)
+        decision: Record = {"boxes": boxes, "cut": cut, "applied": False}
+        decisions.append(decision)
+        if cut is None:
+            continue
+        x, y, r, t = c["bbox"]
+        targets = [[x, y, cut, t], [cut, y, r, t]]
+        (parts,) = await predictor.aio_batch_extract_with_layout(
+            [image], [[{"type": "caption", "bbox": box} for box in targets]], image_analysis=False
+        )
+        if len(parts) != 2 or any(p["type"] != "caption" or p["bbox"] != box for p, box in zip(parts, targets, strict=True)):
+            continue
+        texts = [(p.get("content") or "").strip() for p in parts]
+        decision["crops"] = texts
+        expected = [original[: labels[1].start()].strip(), original[labels[1].start() :].strip()]
+        if all(
+            _LABEL.match(text)
+            and _LABEL.findall(text) == [label[1]]
+            and SequenceMatcher(None, source, text, autojunk=False).ratio() >= 0.95
+            for text, label, source in zip(texts, labels, expected, strict=True)
+        ):
             left, right = [{**c, "bbox": box, "content": text} for box, text in zip(targets, expected, strict=True)]
             blocks[i - 1 : i + 1] = [left, b, right]
             decision["applied"] = True
@@ -373,6 +438,7 @@ def _apply_window_layout_rescue(
     """在已准备窗口上复用缓存版面预测与字符执行边界 text 块召回。"""
     raw_preds_list = getattr(inputs, "raw_layout_preds", None)
     geoms = getattr(inputs, "page_text_geometries", None)
+    snapshots = getattr(inputs, "page_snapshots", None)
     win_pages = getattr(inputs, "window_pages", ())
     for local_idx in range(len(inputs.images_pil_list)):
         page_idx = window.start + local_idx
@@ -382,6 +448,10 @@ def _apply_window_layout_rescue(
             else None
         )
         geom = geoms[local_idx] if geoms is not None and local_idx < len(geoms) else None
+        if geom is None and snapshots is not None and local_idx < len(snapshots):
+            snap = snapshots[local_idx]
+            if snap is not None and getattr(snap, "table_geometry", None) is not None:
+                geom = snap.table_geometry
         cached_chars = geom.chars if geom is not None else None
         cached_size = (
             tuple(float(v) for v in win_pages[local_idx].size)
@@ -501,6 +571,253 @@ def _finalize_hybrid_window_post_vlm(
     return pages
 
 
+def _collect_inline_native_char_lists(
+    document: PDFDocument,
+    window_start: int,
+    batch: Any,
+    page_sizes: list[tuple[int, int]],
+    *,
+    page_text_geometries: Any = None,
+) -> list[list[dict[str, Any]]]:
+    """收集每个行内公式裁剪框内的可见原生 PDF 字符字典列表。"""
+    char_lists: list[list[dict[str, Any]]] = []
+    char_cache: dict[int, tuple[float, float, list[dict[str, Any]]]] = {}
+    for crop in batch.crops:
+        if not hasattr(crop, "page_index") or not hasattr(crop, "bbox"):
+            char_lists.append([])
+            continue
+        pidx = window_start + crop.page_index
+        if pidx not in char_cache:
+            geom = (
+                page_text_geometries[crop.page_index]
+                if page_text_geometries is not None and crop.page_index < len(page_text_geometries)
+                else None
+            )
+            page = document[pidx]
+            cached = getattr(geom, "chars", None) if geom is not None else None
+            resolved_chars = list(cached) if cached is not None else page.get_chars()
+            char_cache[pidx] = (float(page.size[0]), float(page.size[1]), resolved_chars)
+        pw, ph, chars = char_cache[pidx]
+        iw, ih = page_sizes[crop.page_index]
+        formula = batch.formulas[crop.page_index][crop.formula_index]
+        bbox = formula.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or iw <= 0 or ih <= 0 or pw <= 0 or ph <= 0:
+            char_lists.append([])
+            continue
+        x0, y0, x1, y1 = float(bbox[0]) / iw, float(bbox[1]) / ih, float(bbox[2]) / iw, float(bbox[3]) / ih
+        selected: list[dict[str, Any]] = []
+        for ch_info in chars:
+            if ch_info.get("text_render_mode") in (3, 7) or ch_info.get("text_is_visible") is False:
+                continue
+            rb = ch_info.get("bbox")
+            if hasattr(rb, "bbox"):
+                rb = rb.bbox
+            if not isinstance(rb, (list, tuple)) or len(rb) != 4:
+                continue
+            cx = ((float(rb[0]) + float(rb[2])) / 2.0) / pw
+            cy = ((float(rb[1]) + float(rb[3])) / 2.0) / ph
+            if x0 <= cx <= x1 and y0 <= cy <= y1:
+                selected.append(ch_info)
+        char_lists.append(selected)
+    return char_lists
+
+
+def _collect_inline_native_texts(
+    document: PDFDocument,
+    window_start: int,
+    batch: Any,
+    page_sizes: list[tuple[int, int]],
+    *,
+    page_text_geometries: Any = None,
+) -> list[str]:
+    """按几何间距收集每个行内公式裁剪框内的可见原生 PDF 文本。"""
+    char_lists = _collect_inline_native_char_lists(
+        document, window_start, batch, page_sizes, page_text_geometries=page_text_geometries
+    )
+    return [_join_chars_geometrically(cl) for cl in char_lists]
+
+
+def _inline_oracle_vetos_replacement(old: Any, cand: str, crop_chars: list[dict[str, Any]]) -> bool:
+    """在启用 EquationOracle v2 时否决丢失已验证原生不变量的行内替换。"""
+    if not isinstance(old, str):
+        return False
+    try:
+        normalize_inline_text_strict(old)
+    except ValueError:
+        return False
+    invariants = extract_clean_native_equation_invariants(crop_chars)
+    if invariants is None or sum(invariants["nums"].values()) < 1:
+        return False
+    nat_nums = invariants["nums"]
+    old_matched = sum((nat_nums & _extract_normalized_numbers(old)).values())
+    cand_matched = sum((nat_nums & _extract_normalized_numbers(cand)).values())
+    return cand_matched < old_matched
+
+
+def _extract_equation_inline_sync(vlm_predictor: VlmPredictor, images: list[Image]) -> list[str]:
+    """同步调用 VLM 行内公式提取接口批量识别裁剪图。"""
+    if not images:
+        return []
+    blocks = [[{"type": "equation", "bbox": [0.0, 0.0, 1.0, 1.0]}] for _ in images]
+    res = vlm_predictor.batch_extract_with_layout(images=images, blocks_list=blocks, image_analysis=False)
+    return [
+        "\n".join(str(b.get("content") or "") for b in page_res if isinstance(b, dict) and b.get("type") == "equation")
+        for page_res in res
+    ]
+
+
+async def _extract_equation_inline_async(vlm_predictor: VlmPredictor, images: list[Image]) -> list[str]:
+    """异步调用 VLM 行内公式提取接口批量识别裁剪图。"""
+    if not images:
+        return []
+    blocks = [[{"type": "equation", "bbox": [0.0, 0.0, 1.0, 1.0]}] for _ in images]
+    res = await vlm_predictor.aio_batch_extract_with_layout(images=images, blocks_list=blocks, image_analysis=False)
+    return [
+        "\n".join(str(b.get("content") or "") for b in page_res if isinstance(b, dict) and b.get("type") == "equation")
+        for page_res in res
+    ]
+
+
+def _wrap_despaced_inline(raw: str) -> str:
+    """去除 UniMERNet 空格并将结果包裹为行内数学分隔符。"""
+    cleaned = despace_unimernet_latex(raw)
+    return rf"\({cleaned}\)" if cleaned else ""
+
+
+def _recognize_inline_sync(
+    document: PDFDocument,
+    window: _ProcessingWindow,
+    inputs: _WindowInputs,
+    vlm_predictor: VlmPredictor,
+    *,
+    parse_mode: ResolvedParseMode,
+) -> list[Any]:
+    """同步执行 Hybrid 行内公式批量识别与高风险路由重试。"""
+    batch = inputs.inline_recognition
+    mode = exp_inline_mode()
+    if mode == "arm_b":
+        eq_outs = _extract_equation_inline_sync(vlm_predictor, batch.images)
+        wrapped = [_wrap_despaced_inline(o) for o in eq_outs]
+        logger.info("exp.inline_mode mode=arm_b total={}", len(batch.crops))
+        return wrapped
+    outputs: list[Any] = list(vlm_predictor.batch_recognize_text(batch.images))
+    if mode in {"arm_c", "arm_c_v2"}:
+        if mode == "arm_c_v2":
+            outputs = [repair_spaced_inline_macros(out) if isinstance(out, str) else out for out in outputs]
+        native_char_lists = (
+            _collect_inline_native_char_lists(
+                document,
+                window.start,
+                batch,
+                [im.size for im in inputs.images_pil_list],
+                page_text_geometries=getattr(inputs, "page_text_geometries", None),
+            )
+            if parse_mode == "txt"
+            else [[] for _ in batch.crops]
+        )
+        native_texts = [_join_chars_geometrically(cl) for cl in native_char_lists]
+        route_idx = [
+            i
+            for i, (out, nat) in enumerate(zip(outputs, native_texts))
+            if (
+                is_high_risk_inline_output_v2(out, nat)
+                if mode == "arm_c_v2"
+                else (crop_has_high_risk_native_chars(nat) or is_high_risk_inline_output(out))
+            )
+        ]
+        eq_accepted = 0
+        wrapper = wrap_despaced_inline_v2 if mode == "arm_c_v2" else _wrap_despaced_inline
+        use_oracle_v2 = equation_oracle_v2_enabled() and parse_mode == "txt"
+        if route_idx:
+            eq_outs = _extract_equation_inline_sync(vlm_predictor, [batch.images[i] for i in route_idx])
+            for idx, raw_eq in zip(route_idx, eq_outs, strict=True):
+                cand = wrapper(raw_eq)
+                try:
+                    normalize_inline_text_strict(cand)
+                except ValueError:
+                    continue
+                if use_oracle_v2 and _inline_oracle_vetos_replacement(outputs[idx], cand, native_char_lists[idx]):
+                    continue
+                outputs[idx] = cand
+                eq_accepted += 1
+        logger.info(
+            "exp.inline_mode mode={} total={} eq_routed={} eq_accepted={}",
+            mode,
+            len(batch.crops),
+            len(route_idx),
+            eq_accepted,
+        )
+    return outputs
+
+
+async def _recognize_inline_async(
+    document: PDFDocument,
+    window: _ProcessingWindow,
+    inputs: _WindowInputs,
+    vlm_predictor: VlmPredictor,
+    *,
+    parse_mode: ResolvedParseMode,
+) -> list[Any]:
+    """异步执行 Hybrid 行内公式批量识别与高风险路由重试。"""
+    batch = inputs.inline_recognition
+    mode = exp_inline_mode()
+    if mode == "arm_b":
+        eq_outs = await _extract_equation_inline_async(vlm_predictor, batch.images)
+        wrapped = [_wrap_despaced_inline(o) for o in eq_outs]
+        logger.info("exp.inline_mode mode=arm_b total={}", len(batch.crops))
+        return wrapped
+    outputs: list[Any] = list(await vlm_predictor.aio_batch_recognize_text(batch.images))
+    if mode in {"arm_c", "arm_c_v2"}:
+        if mode == "arm_c_v2":
+            outputs = [repair_spaced_inline_macros(out) if isinstance(out, str) else out for out in outputs]
+        native_char_lists = (
+            await run_sync(
+                lambda: _collect_inline_native_char_lists(
+                    document,
+                    window.start,
+                    batch,
+                    [im.size for im in inputs.images_pil_list],
+                    page_text_geometries=getattr(inputs, "page_text_geometries", None),
+                )
+            )
+            if parse_mode == "txt"
+            else [[] for _ in batch.crops]
+        )
+        native_texts = [_join_chars_geometrically(cl) for cl in native_char_lists]
+        route_idx = [
+            i
+            for i, (out, nat) in enumerate(zip(outputs, native_texts))
+            if (
+                is_high_risk_inline_output_v2(out, nat)
+                if mode == "arm_c_v2"
+                else (crop_has_high_risk_native_chars(nat) or is_high_risk_inline_output(out))
+            )
+        ]
+        eq_accepted = 0
+        wrapper = wrap_despaced_inline_v2 if mode == "arm_c_v2" else _wrap_despaced_inline
+        use_oracle_v2 = equation_oracle_v2_enabled() and parse_mode == "txt"
+        if route_idx:
+            eq_outs = await _extract_equation_inline_async(vlm_predictor, [batch.images[i] for i in route_idx])
+            for idx, raw_eq in zip(route_idx, eq_outs, strict=True):
+                cand = wrapper(raw_eq)
+                try:
+                    normalize_inline_text_strict(cand)
+                except ValueError:
+                    continue
+                if use_oracle_v2 and _inline_oracle_vetos_replacement(outputs[idx], cand, native_char_lists[idx]):
+                    continue
+                outputs[idx] = cand
+                eq_accepted += 1
+        logger.info(
+            "exp.inline_mode mode={} total={} eq_routed={} eq_accepted={}",
+            mode,
+            len(batch.crops),
+            len(route_idx),
+            eq_accepted,
+        )
+    return outputs
+
+
 def _process_hybrid_window(
     file_bytes: bytes,
     document: PDFDocument,
@@ -562,9 +879,31 @@ def _process_hybrid_window(
                         batch_out,
                         inputs.images_pil_list,
                         vlm_predictor,
+                        parse_mode=parse_mode,
+                        page_text_geometries=getattr(inputs, "page_text_geometries", None),
+                    )
+                    retry_suspicious_tables(
+                        file_bytes,
+                        window.start,
+                        page_indices,
+                        batch_out,
+                        inputs.images_pil_list,
+                        vlm_predictor,
+                        parse_mode=parse_mode,
+                        page_text_geometries=getattr(inputs, "page_text_geometries", None),
                     )
                     for local_idx, page_res in zip(page_indices, batch_out, strict=True):
                         result[local_idx] = page_res
+
+        if parse_mode == "txt" and corrupt_txt_vlm_escalation_enabled():
+            escalate_corrupt_txt_blocks(
+                document,
+                window.start,
+                result,
+                inputs.images_pil_list,
+                vlm_predictor,
+                page_text_geometries=getattr(inputs, "page_text_geometries", None),
+            )
 
         for local_idx, withheld in enumerate(withheld_by_page):
             if withheld:
@@ -582,7 +921,7 @@ def _process_hybrid_window(
         batch = inputs.inline_recognition
         if batch is not None and batch.crops:
             with stage_timer("pdf.inline_vlm"):
-                inputs.inline_outputs = vlm_predictor.batch_recognize_text(batch.images)
+                inputs.inline_outputs = _recognize_inline_sync(document, window, inputs, vlm_predictor, parse_mode=parse_mode)
         with local_model_stage(hybrid_model.device):
             pages = _finish_pdf_window(
                 inputs,
@@ -625,6 +964,29 @@ def _process_single_hybrid_page(
     )[0]
 
 
+def _build_regime_windows(
+    page_count: int,
+    window_size: int,
+    default_mode: ResolvedParseMode,
+    page_modes: Sequence[ResolvedParseMode] | None,
+) -> list[tuple[ResolvedParseMode, _ProcessingWindow]]:
+    """按连续相同 txt/ocr 模式切分处理窗口，确保每个窗口内模式一致。"""
+    if page_modes is None or len(page_modes) != page_count or len(set(page_modes)) <= 1:
+        return [(default_mode, w) for w in _build_processing_windows(page_count, window_size)]
+    eff = max(1, window_size)
+    specs: list[tuple[ResolvedParseMode, int, int]] = []
+    start = 0
+    while start < page_count:
+        mode = page_modes[start]
+        end = start
+        while end + 1 < page_count and page_modes[end + 1] == mode and (end - start + 1) < eff:
+            end += 1
+        specs.append((mode, start, end))
+        start = end + 1
+    total = len(specs)
+    return [(mode, _ProcessingWindow(index=idx, total=total, start=s, end=e)) for idx, (mode, s, e) in enumerate(specs)]
+
+
 def process_hybrid_pdf_pages(
     file_bytes: bytes,
     document: PDFDocument,
@@ -635,14 +997,15 @@ def process_hybrid_pdf_pages(
     vlm_predictor: VlmPredictor,
     window_size: int | None = None,
     layout_batch_size: int | None = None,
+    page_modes: Sequence[ResolvedParseMode] | None = None,
 ) -> list[list[Record]]:
     """在已打开 PDFDocument 上按多页窗口运行 Hybrid 候选推理。"""
     page_count = document.page_count
     resolved_window_size = window_size if window_size is not None else _configured_hybrid_window_size(default=8)
-    windows = _build_processing_windows(page_count, resolved_window_size)
-    _log_processing_window_plan(page_count, resolved_window_size, len(windows))
+    regime_windows = _build_regime_windows(page_count, resolved_window_size, parse_mode, page_modes)
+    _log_processing_window_plan(page_count, resolved_window_size, len(regime_windows))
     model_list: list[list[Record]] = []
-    for window in windows:
+    for win_mode, window in regime_windows:
         try:
             model_list.extend(
                 _process_hybrid_window(
@@ -650,7 +1013,7 @@ def process_hybrid_pdf_pages(
                     document,
                     window,
                     page_count,
-                    parse_mode=parse_mode,
+                    parse_mode=win_mode,
                     image_analysis=image_analysis,
                     hybrid_model=hybrid_model,
                     vlm_predictor=vlm_predictor,
@@ -672,18 +1035,19 @@ async def aio_process_hybrid_pdf_pages(
     vlm_predictor: VlmPredictor,
     window_size: int | None = None,
     layout_batch_size: int | None = None,
+    page_modes: Sequence[ResolvedParseMode] | None = None,
 ) -> list[list[Record]]:
     """以原生异步 VLM 调度在多页窗口上运行 Hybrid 候选推理。"""
     import asyncio
 
     page_count = document.page_count
     resolved_window_size = window_size if window_size is not None else _configured_hybrid_window_size(default=8)
-    windows = _build_processing_windows(page_count, resolved_window_size)
-    _log_processing_window_plan(page_count, resolved_window_size, len(windows))
+    regime_windows = _build_regime_windows(page_count, resolved_window_size, parse_mode, page_modes)
+    _log_processing_window_plan(page_count, resolved_window_size, len(regime_windows))
     model_list: list[list[Record]] = []
-    render_session = get_document_render_session(document) if windows else None
+    render_session = get_document_render_session(document) if regime_windows else None
 
-    for window in windows:
+    for win_mode, window in regime_windows:
         inputs: _WindowInputs | None = None
         try:
             holder: list[_WindowInputs] = []
@@ -699,16 +1063,16 @@ async def aio_process_hybrid_pdf_pages(
                         window,
                         page_count=page_count,
                         effort="high",
-                        parse_mode=parse_mode,
+                        parse_mode=win_mode,
                         hybrid_model=hybrid_model,
                         capture_raw_layout_preds=True,
                         layout_batch_size=layout_batch_size,
                     )
                     holder.append(prepared)
                     _apply_window_layout_rescue(
-                        document, window, prepared, parse_mode=parse_mode, hybrid_model=hybrid_model
+                        document, window, prepared, parse_mode=win_mode, hybrid_model=hybrid_model
                     )
-                    if parse_mode == "ocr":
+                    if win_mode == "ocr":
                         (
                             prepared.high_vlm_blocks,
                             ocr_fast_state[0],
@@ -730,7 +1094,7 @@ async def aio_process_hybrid_pdf_pages(
             assert inputs is not None
             accepted_fast_ocr, cached_ocr_det_by_page, cached_ocr_block_keys_by_page = ocr_fast_state
             dispatch_plan, layout_snapshots, withheld_by_page = _prepare_window_vlm_dispatch(
-                inputs, parse_mode=parse_mode, image_analysis=image_analysis
+                inputs, parse_mode=win_mode, image_analysis=image_analysis
             )
             result: list[Any] = [[] for _ in range(len(inputs.images_pil_list))]
             if dispatch_plan:
@@ -744,33 +1108,57 @@ async def aio_process_hybrid_pdf_pages(
                             batch_out,
                             inputs.images_pil_list,
                             vlm_predictor,
+                            parse_mode=win_mode,
+                            page_text_geometries=getattr(inputs, "page_text_geometries", None),
+                        )
+                        await aio_retry_suspicious_tables(
+                            file_bytes,
+                            window.start,
+                            page_indices,
+                            batch_out,
+                            inputs.images_pil_list,
+                            vlm_predictor,
+                            parse_mode=win_mode,
+                            page_text_geometries=getattr(inputs, "page_text_geometries", None),
                         )
                         for local_idx, page_res in zip(page_indices, batch_out, strict=True):
                             result[local_idx] = page_res
 
+            if win_mode == "txt" and corrupt_txt_vlm_escalation_enabled():
+                await aio_escalate_corrupt_txt_blocks(
+                    document,
+                    window.start,
+                    result,
+                    inputs.images_pil_list,
+                    vlm_predictor,
+                    page_text_geometries=getattr(inputs, "page_text_geometries", None),
+                )
+
             for local_idx, withheld in enumerate(withheld_by_page):
                 if withheld:
                     result[local_idx] = _restore_guarded_visual_blocks(result[local_idx], withheld)
-            if parse_mode == "ocr":
+            if win_mode == "ocr":
                 if probes:
                     with footnote_images(probes) as crops:
                         restore_footnote_markers(result, probes, await vlm_predictor.aio_batch_recognize_text(crops))
                 if accepted_fast_ocr is not None and any(accepted_fast_ocr):
                     result = restore_fast_ocr_blocks(result, accepted_fast_ocr)
                 for local_idx in range(len(result)):
-                    await run_sync(_ocr_segment, vlm_predictor, inputs.images_pil_list[local_idx], result[local_idx])
+                    await _aio_ocr_segment(vlm_predictor, inputs.images_pil_list[local_idx], result[local_idx])
 
-            result = await run_sync(_prepare_window_result, inputs, result, effort="high", parse_mode=parse_mode)
+            result = await run_sync(_prepare_window_result, inputs, result, effort="high", parse_mode=win_mode)
             batch = inputs.inline_recognition
             if batch is not None and batch.crops:
                 with stage_timer("pdf.inline_vlm"):
-                    inputs.inline_outputs = await vlm_predictor.aio_batch_recognize_text(batch.images)
+                    inputs.inline_outputs = await _recognize_inline_async(
+                        document, window, inputs, vlm_predictor, parse_mode=win_mode
+                    )
             pages = await run_sync(
                 _finish_locked_window,
                 inputs,
                 result,
                 effort="high",
-                parse_mode=parse_mode,
+                parse_mode=win_mode,
                 hybrid_model=hybrid_model,
                 cached_ocr_det_by_page=cached_ocr_det_by_page,
                 cached_ocr_block_keys_by_page=cached_ocr_block_keys_by_page,
@@ -782,7 +1170,7 @@ async def aio_process_hybrid_pdf_pages(
                 inputs,
                 pages,
                 layout_snapshots,
-                parse_mode=parse_mode,
+                parse_mode=win_mode,
             )
             model_list.extend(pages)
         except asyncio.CancelledError:

@@ -202,7 +202,7 @@ def _latex_inner_to_html(latex: str) -> str:
             if cmd in _LATEX_SYMBOLS:
                 out.append(html.escape(_LATEX_SYMBOLS[cmd], quote=False))
                 continue
-            out.append(html.escape(cmd, quote=False))
+            out.append(html.escape(f"\\{cmd}", quote=False))
         elif ch in {"^", "_"}:
             tag = "sup" if ch == "^" else "sub"
             idx += 1
@@ -235,6 +235,7 @@ def _latex_inner_to_html(latex: str) -> str:
             out.append(f"<{tag}>{html.escape(latex[idx], quote=False)}</{tag}>")
             idx += 1
         elif ch in {"{", "}"}:
+            out.append(f'<span class="md-latex-err">{html.escape(ch, quote=False)}</span>')
             idx += 1
         else:
             out.append(html.escape(ch, quote=False))

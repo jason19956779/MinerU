@@ -417,6 +417,8 @@ def _build_g01_stage1b_roles(
     inv_by_sha: dict[str, dict[str, Any]],
     split_by_sha: dict[str, str],
     captures: dict[str, dict[str, Any]],
+    *,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Compile G01 with context-zoomed 220 DPI crops (preserves all stable_ids and gold.jsonl)."""
     import pypdfium2 as pdfium
@@ -515,7 +517,12 @@ def _build_g01_stage1b_roles(
                 stem = sid.replace(":", "_").replace("/", "_")
                 fp_path = img_dir / f"{stem}_full.png"
                 cr_path = img_dir / f"{stem}_crop.png"
-                _save_full_page_with_boxes(pdf_doc, pidx, [*shaded_boxes, (bbox, f"S1B->{new_type}", _COLOR_BLUE)], fp_path)
+                full_boxes = (
+                    [(bbox, "TARGET", _COLOR_BLUE)]
+                    if blind
+                    else [*shaded_boxes, (bbox, f"S1B->{new_type}", _COLOR_BLUE)]
+                )
+                _save_full_page_with_boxes(pdf_doc, pidx, full_boxes, fp_path)
                 _save_context_crop(
                     pdf_doc,
                     pidx,
@@ -529,8 +536,8 @@ def _build_g01_stage1b_roles(
                     min_h=0.28,
                     max_h=0.52,
                     box_color=_COLOR_BLUE,
-                    box_label=reason,
-                    extra_boxes=shaded_boxes,
+                    box_label="TARGET" if blind else reason,
+                    extra_boxes=None if blind else shaded_boxes,
                 )
                 tasks.append(
                     {
@@ -564,9 +571,20 @@ def _build_g01_stage1b_roles(
                 stem = sid.replace(":", "_").replace("/", "_")
                 fp_path = img_dir / f"{stem}_full.png"
                 cr_path = img_dir / f"{stem}_crop.png"
-                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, "SWALLOWED_FOOTER", _COLOR_RED)], fp_path)
+                sw_color = _COLOR_BLUE if blind else _COLOR_RED
+                sw_label = "TARGET" if blind else "SWALLOWED_FOOTER"
+                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, sw_label, sw_color)], fp_path)
                 _save_context_crop(
-                    pdf_doc, pidx, bbox, cr_path, dpi=220.0, pad_x=0.08, pad_top=0.08, pad_bottom=0.08, box_color=_COLOR_RED, box_label="swallowed_footer"
+                    pdf_doc,
+                    pidx,
+                    bbox,
+                    cr_path,
+                    dpi=220.0,
+                    pad_x=0.08,
+                    pad_top=0.08,
+                    pad_bottom=0.08,
+                    box_color=sw_color,
+                    box_label="TARGET" if blind else "swallowed_footer",
                 )
                 tasks.append(
                     {
@@ -599,9 +617,18 @@ def _build_g01_stage1b_roles(
                 stem = sid.replace(":", "_").replace("/", "_")
                 fp_path = img_dir / f"{stem}_full.png"
                 cr_path = img_dir / f"{stem}_crop.png"
-                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, "ASIDE_CTRL", _COLOR_BLUE)], fp_path)
+                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, "TARGET" if blind else "ASIDE_CTRL", _COLOR_BLUE)], fp_path)
                 _save_context_crop(
-                    pdf_doc, pidx, bbox, cr_path, dpi=220.0, pad_x=0.08, pad_top=0.10, pad_bottom=0.08, box_color=_COLOR_BLUE, box_label="native_aside"
+                    pdf_doc,
+                    pidx,
+                    bbox,
+                    cr_path,
+                    dpi=220.0,
+                    pad_x=0.08,
+                    pad_top=0.10,
+                    pad_bottom=0.08,
+                    box_color=_COLOR_BLUE,
+                    box_label="TARGET" if blind else "native_aside",
                 )
                 native_aside_controls.append(
                     {
@@ -629,7 +656,7 @@ def _build_g01_stage1b_roles(
     return _write_pack(pack_dir, schema, tasks)
 
 
-def _build_g02_ocr_routing(split_by_sha: dict[str, str]) -> dict[str, Any]:
+def _build_g02_ocr_routing(split_by_sha: dict[str, str], *, blind: bool = False) -> dict[str, Any]:
     """Compile G02: optional 5-case spot-check of digital PDFs misrouted to OCR with text overlays."""
     import pypdfium2 as pdfium
     from docvortex.document.pdf import PDFDocument
@@ -775,6 +802,8 @@ def _build_g03_glyph_and_spacing(
     inv_by_sha: dict[str, dict[str, Any]],
     split_by_sha: dict[str, str],
     captures: dict[str, dict[str, Any]],
+    *,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Compile G03: plain-English text & symbol error checks with 260 DPI zoomed crops."""
     import pypdfium2 as pdfium
@@ -865,7 +894,9 @@ def _build_g03_glyph_and_spacing(
                 stem = sid.replace(":", "_").replace("/", "_")
                 fp_path = img_dir / f"{stem}_full.png"
                 cr_path = img_dir / f"{stem}_crop.png"
-                _save_full_page_with_boxes(pdf_doc, page_idx, [(bbox, kind, _COLOR_RED)], fp_path)
+                g03_color = _COLOR_BLUE if blind else _COLOR_RED
+                g03_label = "TARGET" if blind else kind
+                _save_full_page_with_boxes(pdf_doc, page_idx, [(bbox, g03_label, g03_color)], fp_path)
                 _save_context_crop(
                     pdf_doc,
                     page_idx,
@@ -878,8 +909,8 @@ def _build_g03_glyph_and_spacing(
                     min_w=0.58,
                     min_h=0.22,
                     max_h=0.42,
-                    box_color=_COLOR_RED,
-                    box_label=kind,
+                    box_color=g03_color,
+                    box_label=g03_label,
                 )
                 plain_reason = _G03_PLAIN_ENGLISH.get(kind, kind)
                 tier = 1 if kind in {"ctrl_char", "pua_char", "cid_pattern", "spaced_decimal"} else 2
@@ -943,6 +974,8 @@ def _build_g04_layout_and_notes(
     inv_by_sha: dict[str, dict[str, Any]],
     split_by_sha: dict[str, str],
     captures: dict[str, dict[str, Any]],
+    *,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Compile G04 with selectable-text overlay on uncovered pages and zoomed bottom-note crops."""
     import pypdfium2 as pdfium
@@ -1038,8 +1071,9 @@ def _build_g04_layout_and_notes(
                     draw_boxes: list[tuple[list[float] | tuple[float, ...], str, tuple[int, int, int]]] = [
                         (bb, "", _COLOR_GREEN) for bb in existing_boxes
                     ]
+                    uncov_color = _COLOR_BLUE if blind else _COLOR_RED
                     for cl in clusters:
-                        draw_boxes.append((cl, "UNCOV", _COLOR_RED))
+                        draw_boxes.append((cl, "TARGET" if blind else "UNCOV", uncov_color))
                     _save_full_page_with_boxes(pdf_doc, pidx, draw_boxes, fp_path, dv_doc=dv_doc, legend_text=uncov_legend)
                     zoom_box = clusters[0] if clusters else [0.05, 0.05, 0.95, 0.95]
                     _save_context_crop(
@@ -1054,8 +1088,8 @@ def _build_g04_layout_and_notes(
                         min_w=0.58,
                         min_h=0.28,
                         max_h=0.50,
-                        box_color=_COLOR_RED,
-                        box_label="uncovered",
+                        box_color=uncov_color,
+                        box_label="TARGET" if blind else "uncovered",
                         extra_boxes=[(bb, "", _COLOR_GREEN) for bb in existing_boxes],
                         dv_doc=dv_doc,
                         legend_text=uncov_legend,
@@ -1164,7 +1198,7 @@ def _build_g04_layout_and_notes(
                 stem = sid.replace(":", "_").replace("/", "_")
                 fp_path = img_dir / f"{stem}_full.png"
                 cr_path = img_dir / f"{stem}_crop.png"
-                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, "BOTTOM_TEXT", _COLOR_BLUE)], fp_path)
+                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, "TARGET" if blind else "BOTTOM_TEXT", _COLOR_BLUE)], fp_path)
                 _save_context_crop(
                     pdf_doc,
                     pidx,
@@ -1178,7 +1212,7 @@ def _build_g04_layout_and_notes(
                     min_h=0.26,
                     max_h=0.45,
                     box_color=_COLOR_BLUE,
-                    box_label=subtask,
+                    box_label="TARGET" if blind else subtask,
                 )
                 tasks.append(
                     {
@@ -1224,6 +1258,8 @@ def _build_g05_table_quality(
     inv_by_sha: dict[str, dict[str, Any]],
     split_by_sha: dict[str, str],
     captures: dict[str, dict[str, Any]],
+    *,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Compile G05: all 46 tables with 200 DPI context crops and Markdown diff sidebar."""
     import pypdfium2 as pdfium
@@ -1333,8 +1369,10 @@ def _build_g05_table_quality(
                 fp_path = img_dir / f"{stem}_full.png"
                 cr_path = img_dir / f"{stem}_crop.png"
                 md_img_path = img_dir / f"{stem}_rendered_md.png"
-                color = _COLOR_RED if flagged else _COLOR_BLUE
-                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, f"TABLE({subtask})", color)], fp_path)
+                color = _COLOR_BLUE if blind else (_COLOR_RED if flagged else _COLOR_BLUE)
+                box_label = "TARGET" if blind else subtask
+                full_label = "TARGET" if blind else f"TABLE({subtask})"
+                _save_full_page_with_boxes(pdf_doc, pidx, [(bbox, full_label, color)], fp_path)
                 _save_context_crop(
                     pdf_doc,
                     pidx,
@@ -1348,10 +1386,13 @@ def _build_g05_table_quality(
                     min_h=0.28,
                     max_h=0.65,
                     box_color=color,
-                    box_label=subtask,
+                    box_label=box_label,
                 )
-                banner = f"RENDERED MARKDOWN TABLE  |  {subtask}" + (
-                    f"  |  numbers matched: {matched_total}/{native_total}" if native_total > 0 else ""
+                banner = (
+                    "RENDERED MARKDOWN TABLE"
+                    if blind
+                    else f"RENDERED MARKDOWN TABLE  |  {subtask}"
+                    + (f"  |  numbers matched: {matched_total}/{native_total}" if native_total > 0 else "")
                 )
                 render_markdown_table_png(md_table, md_img_path, header_banner=banner, target_width=1280)
                 tasks.append(
@@ -1470,7 +1511,7 @@ def _summarize_existing_pack(pack_id: str) -> dict[str, Any]:
     }
 
 
-def compile_all_packs(pack_ids: list[str] | None = None) -> list[dict[str, Any]]:
+def compile_all_packs(pack_ids: list[str] | None = None, *, blind: bool = False) -> list[dict[str, Any]]:
     """Compile selected (or all) G01-G05 gold verification packs while preserving gold.jsonl."""
     started = perf_counter()
     selected = set(pack_ids) if pack_ids else {
@@ -1484,11 +1525,11 @@ def compile_all_packs(pack_ids: list[str] | None = None) -> list[dict[str, Any]]
     with _quiet_pypdf_logger():
         inv_by_sha, split_by_sha, captures = _load_capture_context()
         builders = [
-            ("G01_stage1b_roles", lambda: _build_g01_stage1b_roles(inv_by_sha, split_by_sha, captures)),
-            ("G02_ocr_routing", lambda: _build_g02_ocr_routing(split_by_sha)),
-            ("G03_glyph_and_spacing", lambda: _build_g03_glyph_and_spacing(inv_by_sha, split_by_sha, captures)),
-            ("G04_layout_and_notes", lambda: _build_g04_layout_and_notes(inv_by_sha, split_by_sha, captures)),
-            ("G05_table_quality", lambda: _build_g05_table_quality(inv_by_sha, split_by_sha, captures)),
+            ("G01_stage1b_roles", lambda: _build_g01_stage1b_roles(inv_by_sha, split_by_sha, captures, blind=blind)),
+            ("G02_ocr_routing", lambda: _build_g02_ocr_routing(split_by_sha, blind=blind)),
+            ("G03_glyph_and_spacing", lambda: _build_g03_glyph_and_spacing(inv_by_sha, split_by_sha, captures, blind=blind)),
+            ("G04_layout_and_notes", lambda: _build_g04_layout_and_notes(inv_by_sha, split_by_sha, captures, blind=blind)),
+            ("G05_table_quality", lambda: _build_g05_table_quality(inv_by_sha, split_by_sha, captures, blind=blind)),
         ]
         for pid, fn in builders:
             if pid in selected:
@@ -1509,8 +1550,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional subset of pack IDs to recompile (leaving others untouched).",
     )
+    parser.add_argument(
+        "--blind",
+        action="store_true",
+        help="Render neutral TARGET boxes and banners without system/verdict labels.",
+    )
     args = parser.parse_args(argv)
-    summaries = compile_all_packs(args.packs)
+    summaries = compile_all_packs(args.packs, blind=args.blind)
     print("=== Compiled PI Gold Verification Packs ===")
     for s in summaries:
         print(

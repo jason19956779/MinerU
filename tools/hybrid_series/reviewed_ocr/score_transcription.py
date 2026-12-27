@@ -8,7 +8,14 @@ from pathlib import Path
 from ...benchmark_lab import ROOT, digest
 from ..common import read_json, write_json
 from .prepare_transcription import PACK
+from .score import _bbox_close
 from .score_g08 import indexed
+
+_GREEK_INLINE_RE = re.compile(
+    r"\$(\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|"
+    r"pi|varpi|rho|varrho|sigma|varsigma|tau|upsilon|phi|varphi|chi|psi|omega|"
+    r"Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega))\$"
+)
 
 
 def distance(reference: str, text: str) -> int:
@@ -28,9 +35,9 @@ def transcription(note: str) -> str:
 
 
 def normalized(text: str) -> str:
-    """Compare inline math as LaTeX content and ignore visual wrapping."""
-    text = text.replace(r"\$", "$").replace(r"\footnotemark[1]", "^{1}")
-    text = re.sub(r"\$(\\(?:alpha|beta|gamma))\$", r"\1", text)
+    """Compare inline math as LaTeX content while preserving escaped currency markers."""
+    text = re.sub(r"\\footnotemark\[(\d+)\]", r"^{\1}", text)
+    text = _GREEK_INLINE_RE.sub(r"\1", text)
     return " ".join(text.split())
 
 
@@ -121,7 +128,7 @@ def main() -> None:
             for parent in page["blocks"]:
                 if parent["type"] in ("image", "table", "chart"):
                     blocks.extend(parent["content"])
-            hits = [b for b in blocks if b.get("bbox") == box]
+            hits = [b for b in blocks if _bbox_close(b.get("bbox"), box)]
             if len(hits) != 1:
                 raise ValueError(f"Check missing or ambiguous region {sid} manually")
             text = normalized("".join(s["content"] for s in hits[0]["content"]))

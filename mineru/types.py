@@ -151,8 +151,8 @@ DEPLOYMENT_TIERS: tuple[DeploymentTier, ...] = (
 )
 
 
-DEFAULT_QUALITY_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("standard", "basic")
-DEFAULT_TASK_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("standard", "basic", "flash", "advanced", "hybrid")
+DEFAULT_QUALITY_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("hybrid", "standard", "basic")
+DEFAULT_TASK_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("hybrid", "standard", "basic", "flash", "advanced")
 QUALITY_TIERS: frozenset[Tier] = frozenset(("basic", "standard", "advanced", "hybrid"))
 CACHED_TIER_SELECTION_ORDER: tuple[Tier, ...] = ("advanced", "hybrid", "standard", "basic", "flash")
 PARSING_RULE_TIER_SELECTION_ORDER: tuple[Tier, ...] = (*DEFAULT_QUALITY_TIER_SELECTION_ORDER, "flash")

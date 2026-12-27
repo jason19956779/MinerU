@@ -23,3 +23,4 @@ class AnalysisResult:
     elapsed: float
     layout_geometry: dict[str, Any] | None = None
     page_containers: dict[int, list[list[float]]] | None = None
+    page_modes: list[ResolvedParseMode] | None = None

@@ -282,9 +282,15 @@ class ModelSingleton:
                 if key in kwargs:
                     engine_kwargs[key] = kwargs.pop(key)
 
-            from ..runtime.llama_device import default_llama_threads, llama_engine_scope, resolve_llama_device
+            from ..runtime.llama_device import (
+                default_llama_threads,
+                llama_engine_scope,
+                resolve_llama_device,
+                verify_llama_vulkan_availability,
+            )
 
             selection = resolve_llama_device(n_gpu_layers=engine_kwargs.get("n_gpu_layers"))
+            selection = verify_llama_vulkan_availability(selection)
             if selection.device == "cpu":
                 engine_kwargs["n_gpu_layers"] = 0
             default_threads = default_llama_threads(selection)
@@ -522,14 +528,22 @@ async def _get_model_async(
     )
 
 
+_SHUTDOWN_HOOKS: list[Callable[[], None]] = []
+
+
+def register_shutdown_hook(hook: Callable[[], None]) -> None:
+    """注册进程退出时随缓存模型一并执行的可选清理钩子，避免反向依赖 backend 层。"""
+    if hook not in _SHUTDOWN_HOOKS:
+        _SHUTDOWN_HOOKS.append(hook)
+
+
 def shutdown_cached_models() -> None:
     """进程结束时关闭包含独立解析固定租约在内的全部 VLM 运行时。"""
-    from ...backend.postprocess.paragraph_continuation import shutdown_sat_onnx_resolver
-
     try:
         ModelSingleton().shutdown()
     finally:
-        shutdown_sat_onnx_resolver()
+        for hook in list(_SHUTDOWN_HOOKS):
+            hook()
 
 
-__all__ = ["ModelSingleton", "shutdown_cached_models"]
+__all__ = ["ModelSingleton", "register_shutdown_hook", "shutdown_cached_models"]

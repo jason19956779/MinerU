@@ -140,6 +140,48 @@ def test_glued_words_dropped_space_rejected_and_camelcase_identifiers_accepted()
     assert _native_table_rejection_reason(camel_html, _table_page(camel_chars), (0.0, 0.0, 200.0, 100.0)) is None
 
 
+def test_interleaved_or_dropped_words_rejected_while_clean_table_accepted() -> None:
+    """Native table losing >35% of >=5-char words via intra-cell interleaving falls back to VLM."""
+    words = [
+        "Research",
+        "Paradigm",
+        "Positions",
+        "Positivist",
+        "Verification",
+        "Observation",
+        "Measurement",
+        "Constructivism",
+        "Understanding",
+        "Participant",
+    ]
+    chars: list[dict[str, Any]] = []
+    idx = 0
+    for w_i, word in enumerate(words):
+        row_y = 10.0 + (w_i // 2) * 14.0
+        col_x = 10.0 + (w_i % 2) * 100.0
+        chars.extend(_chars_for_word(word, idx, col_x, row_y))
+        idx += len(word) + 2
+
+    interleaved_html = (
+        "<table><tbody><tr>"
+        "<td><b>Posi</b> • •<b>tivis D R E</b></td>"
+        "<td>Cons • •truc Research Paradigm</td>"
+        "</tr></tbody></table>"
+    )
+    assert (
+        _native_table_rejection_reason(interleaved_html, _table_page(chars), (0.0, 0.0, 250.0, 120.0))
+        == "interleaved_or_dropped_words"
+    )
+
+    clean_html = (
+        "<table><tbody>"
+        "<tr><td>Research Paradigm Positions</td><td>Positivist Verification</td></tr>"
+        "<tr><td>Observation Measurement</td><td>Constructivism Understanding Participant</td></tr>"
+        "</tbody></table>"
+    )
+    assert _native_table_rejection_reason(clean_html, _table_page(chars), (0.0, 0.0, 250.0, 120.0)) is None
+
+
 def test_oracle_html_grid_parser_handles_rowspan_rectangularity() -> None:
     """rowspan cells reserve width on every spanned row so rectangular tables report equal widths."""
     html_code = (

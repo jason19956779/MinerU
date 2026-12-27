@@ -376,6 +376,7 @@ def build_gradio_app(
     document_io: GradioDocumentIO | None = None,
     runtime_device_loader: Callable[[], Awaitable[Literal["cpu", "gpu"] | None]] | None = None,
     conversion_concurrency: int | None | EllipsisType = ...,
+    preferred_tier: Tier | None = None,
 ) -> Any:
     """网页与公开 API 共用转换上限；省略时读取环境配置并默认单槽，显式 None 交由后端调度。"""
     import gradio as gr
@@ -387,7 +388,9 @@ def build_gradio_app(
     tier_choices = [tier for tier in TIERS if tier in capabilities.tiers]
     if not tier_choices:
         raise ValueError("V1 API server did not advertise any parsing tier")
-    preferred_tier = _default_tier(capabilities)
+    resolved_preferred_tier = (
+        preferred_tier if preferred_tier is not None and preferred_tier in tier_choices else _default_tier(capabilities)
+    )
     file_types = _supported_file_types()
 
     async def read_runtime_device(_data: object) -> Literal["cpu", "gpu"] | None:
@@ -445,15 +448,15 @@ def build_gradio_app(
                 apply_default_css=False,
             )
             tier_control = gr.HTML(
-                value=tier_choices.index(preferred_tier),
+                value=tier_choices.index(resolved_preferred_tier),
                 html_template=_resource_text("gradio_tier.html"),
                 js_on_load=(
                     f"({_resource_text('gradio_tier.js')})"
                     f"({{element, props, trigger, watch, server, tiers: {json.dumps(scan_choices)}, "
-                    f"defaultIndex: {tier_choices.index(preferred_tier)}}})"
+                    f"defaultIndex: {tier_choices.index(resolved_preferred_tier)}}})"
                 ),
                 server_functions=[read_runtime_device],
-                selected_tier=preferred_tier,
+                selected_tier=resolved_preferred_tier,
                 image_input=False,
                 locked=False,
                 apply_default_css=False,
@@ -463,7 +466,7 @@ def build_gradio_app(
             tier = gr.Slider(
                 minimum=0,
                 maximum=max(1, len(tier_choices) - 1),
-                value=tier_choices.index(preferred_tier),
+                value=tier_choices.index(resolved_preferred_tier),
                 step=1,
                 precision=0,
                 interactive=len(tier_choices) > 1,
@@ -473,7 +476,7 @@ def build_gradio_app(
                 elem_classes=["mineru-tier-slider"],
             )
             # 独立保存会话的未锁定档位，不随文件和页码选区一起重置。
-            tier_selection = gr.Textbox(value=json.dumps({"tier": preferred_tier, "locked": False}), visible=False)
+            tier_selection = gr.Textbox(value=json.dumps({"tier": resolved_preferred_tier, "locked": False}), visible=False)
             force_ocr = gr.Checkbox(
                 value=False,
                 label=i18n("mineru.force_ocr"),
@@ -1489,6 +1492,7 @@ def launch_gradio(
             max_pages=max_pages,
             runtime_device_loader=routed_client.read_runtime_device,
             conversion_concurrency=concurrency,
+            preferred_tier="hybrid" if tier == "hybrid" and "hybrid" in routed_client.capabilities.tiers else None,
         )
         _launch_gradio_app(
             demo,

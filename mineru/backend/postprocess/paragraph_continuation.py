@@ -19,7 +19,7 @@ _SAT_RESOLVER_SINGLETON: SaTOnnxResolver | None = None
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
-    """Numerically stable elementwise sigmoid."""
+    """数值稳定的逐元素 Sigmoid 激活函数。"""
     import numpy as np
 
     clipped = np.clip(x, -60.0, 60.0)
@@ -27,7 +27,7 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 
 
 def normalize_resolver_result(raw: str | dict[str, Any], *, default_model: str = "custom") -> dict[str, Any]:
-    """Validate and normalize a resolver return value to the canonical dict shape."""
+    """校验并将解析器返回值规范化为标准字典结构。"""
     if isinstance(raw, str):
         if raw not in VALID_DECISIONS:
             raise ValueError(f"Invalid continuation decision: {raw!r}")
@@ -43,7 +43,7 @@ def normalize_resolver_result(raw: str | dict[str, Any], *, default_model: str =
 
 
 def _join_seam_text(left: str, right: str) -> tuple[str, str]:
-    """Normalize line-end soft hyphenation or insert a single space at the join seam."""
+    """在接缝处处理行末软连字符或插入单个空格。"""
     left_stripped = left.rstrip()
     right_stripped = right.lstrip()
     if len(left_stripped) >= 2 and left_stripped.endswith("-") and left_stripped[-2].isalpha() and right_stripped[:1].islower():
@@ -58,7 +58,7 @@ def _select_seam_token_index(
     offsets: list[tuple[int, int]],
     seam_char_index: int,
 ) -> int | None:
-    """Find the token index ending at or immediately spanning the seam boundary."""
+    """定位结束于或直接跨越接缝字符边界的 token 索引。"""
     best_index: int | None = None
     for index, (start, end) in enumerate(offsets):
         if end <= start:
@@ -77,7 +77,7 @@ def _load_onnx_session(
     *,
     providers: list[str] | None = None,
 ) -> Any:
-    """Create an ONNX Runtime InferenceSession with deterministic CPU defaults."""
+    """使用确定性 CPU 默认配置创建 ONNX Runtime 推理会话。"""
     import onnxruntime as ort
 
     options = ort.SessionOptions()
@@ -91,14 +91,14 @@ def _load_onnx_session(
 
 
 def _candidate_field(candidate: Any, name: str, default: Any = None) -> Any:
-    """Read a field from either a ParagraphCandidate dataclass or dict."""
+    """兼容从 ParagraphCandidate 数据类或字典读取字段。"""
     if isinstance(candidate, dict):
         return candidate.get(name, default)
     return getattr(candidate, name, default)
 
 
 class SaTOnnxResolver:
-    """ONNX Runtime adapter for SaT (Segment any Text) boundary scoring."""
+    """SaT（Segment any Text）段落续接边界打分的 ONNX Runtime 适配器。"""
 
     def __init__(
         self,
@@ -109,6 +109,7 @@ class SaTOnnxResolver:
         session: Any = None,
         tokenizer: Any = None,
     ) -> None:
+        """初始化 SaT ONNX 解析器配置与阈值，会话在首次调用时惰性加载。"""
         if not 0.0 <= continue_threshold <= separate_threshold <= 1.0:
             raise ValueError("Expected 0 <= continue_threshold <= separate_threshold <= 1")
         self.providers = providers or ["CPUExecutionProvider"]
@@ -120,6 +121,7 @@ class SaTOnnxResolver:
         self.model_name = DEFAULT_SAT_REPO_ID
 
     def _ensure_loaded(self) -> tuple[Any, Any]:
+        """按需惰性加载 SaT ONNX 推理会话与分词器。"""
         if self._session is not None and self._tokenizer is not None:
             return self._session, self._tokenizer
         with self._load_lock:
@@ -137,13 +139,13 @@ class SaTOnnxResolver:
             return self._session, self._tokenizer
 
     def close(self) -> None:
-        """Release cached ONNX session and tokenizer references."""
+        """释放缓存的 ONNX 会话与分词器引用。"""
         with self._load_lock:
             self._session = None
             self._tokenizer = None
 
     def score_pair(self, left: str, right: str) -> float:
-        """Return P(sentence boundary at seam | left, right) in [0, 1]."""
+        """返回接缝处为段落边界的概率 P(boundary | left, right) ∈ [0, 1]。"""
         import numpy as np
 
         session, tokenizer = self._ensure_loaded()
@@ -198,6 +200,7 @@ class SaTOnnxResolver:
         return float(_sigmoid(np.asarray(token_logit, dtype=np.float64)))
 
     def __call__(self, candidate: Any) -> dict[str, Any]:
+        """对单个段落续接候选执行打分并返回 continue/separate/uncertain 决策。"""
         left = str(_candidate_field(candidate, "previous_tail") or _candidate_field(candidate, "previous_text", ""))
         right = str(_candidate_field(candidate, "next_head") or _candidate_field(candidate, "next_text", ""))
         p_boundary = self.score_pair(left, right)
@@ -217,19 +220,22 @@ class SaTOnnxResolver:
 
 
 def get_sat_onnx_resolver() -> SaTOnnxResolver:
-    """Return the lazily-initialized process-wide SaT ONNX resolver singleton."""
+    """返回进程内惰性初始化的 SaT ONNX 解析器单例。"""
     global _SAT_RESOLVER_SINGLETON
     resolver = _SAT_RESOLVER_SINGLETON
     if resolver is not None:
         return resolver
     with _SINGLETON_LOCK:
         if _SAT_RESOLVER_SINGLETON is None:
+            from ...model.vlm.runtime import register_shutdown_hook
+
             _SAT_RESOLVER_SINGLETON = SaTOnnxResolver()
+            register_shutdown_hook(shutdown_sat_onnx_resolver)
         return _SAT_RESOLVER_SINGLETON
 
 
 def shutdown_sat_onnx_resolver() -> None:
-    """Release the cached SaT ONNX resolver singleton and free its session references."""
+    """释放缓存的 SaT ONNX 解析器单例并关闭其会话引用。"""
     global _SAT_RESOLVER_SINGLETON
     with _SINGLETON_LOCK:
         resolver = _SAT_RESOLVER_SINGLETON

@@ -773,6 +773,21 @@ def _prepare_window_result(
                         f"Hybrid rescued {len(synthetic_items)} uncovered proprietary symbol-font span(s) "
                         f"on page {state.window.start + page_idx + 1}"
                     )
+                from .text.native_math_detector import collect_uncovered_native_math_formula_items
+
+                native_math_items = collect_uncovered_native_math_formula_items(
+                    geometry.chars,
+                    page_size,
+                    _normalize_page_size(pil_image),
+                    page_blocks,
+                    layout_items,
+                )
+                if native_math_items:
+                    layout_items.extend(native_math_items)
+                    logger.debug(
+                        f"Hybrid rescued {len(native_math_items)} uncovered native-math span(s) "
+                        f"on page {state.window.start + page_idx + 1}"
+                    )
         state.inline_recognition = prepare_inline_recognition(state.images_layout_res, window_model_list, state.images_pil_list)
         state.inline_outputs = []
     return window_model_list
@@ -952,8 +967,13 @@ def _process_pdf_window(
                 result = vlm_predictor.batch_two_step_extract(**options)
         result = _prepare_window_result(state, result, effort=effort, parse_mode=parse_mode)
         if state.inline_recognition is not None and state.inline_recognition.crops:
+            from .inline_recognition import exp_inline_mode, repair_spaced_inline_macros
+
             with stage_timer("pdf.inline_vlm"):
-                state.inline_outputs = vlm_predictor.batch_recognize_text(state.inline_recognition.images)
+                raw_inline = list(vlm_predictor.batch_recognize_text(state.inline_recognition.images))
+                if exp_inline_mode() == "arm_c_v2":
+                    raw_inline = [repair_spaced_inline_macros(o) if isinstance(o, str) else o for o in raw_inline]
+                state.inline_outputs = raw_inline
         with local_model_stage(hybrid_model.device):
             return _finish_pdf_window(state, result, effort=effort, parse_mode=parse_mode, hybrid_model=hybrid_model)
     finally:
@@ -982,6 +1002,8 @@ def _prepare_locked_window(
             effort=effort,
             parse_mode=parse_mode,
             hybrid_model=hybrid_model,
+            capture_raw_layout_preds=capture_raw_layout_preds,
+            layout_batch_size=layout_batch_size,
         )
 
 
@@ -1075,8 +1097,13 @@ async def aio_process_pdf_windows(
                 result = await vlm_predictor.aio_batch_two_step_extract(**options)
             result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=parse_mode)
             if state.inline_recognition is not None and state.inline_recognition.crops:
+                from .inline_recognition import exp_inline_mode, repair_spaced_inline_macros
+
                 with stage_timer("pdf.inline_vlm"):
-                    state.inline_outputs = await vlm_predictor.aio_batch_recognize_text(state.inline_recognition.images)
+                    raw_inline = list(await vlm_predictor.aio_batch_recognize_text(state.inline_recognition.images))
+                    if exp_inline_mode() == "arm_c_v2":
+                        raw_inline = [repair_spaced_inline_macros(o) if isinstance(o, str) else o for o in raw_inline]
+                    state.inline_outputs = raw_inline
             model_list.extend(
                 await run_sync(
                     _finish_locked_window,

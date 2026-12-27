@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDF_NATIVE_SCRIPT_MARKUP_KEY, PDFTextEvidence, apply_text_evidence, prepare_text_evidence
-from docvortex.content.text import merge_text_line_contents
+from docvortex.content.text import collect_attested_hyphen_compounds, merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from docvortex.geometry import normalize_bbox
 from PIL import Image
@@ -23,6 +23,8 @@ from .....types import BBox, BlockType, ContentType
 from ..constants import (
     CODE_CONTENT_BLOCK_TYPES,
     LINE_METADATA_BLOCK_TYPES,
+    RAW_CAPTION,
+    RAW_FOOTNOTE,
     TITLE_BLOCK_TYPES,
 )
 from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
@@ -278,14 +280,6 @@ def _split_adjacent_figure_captions(
             continue
         split = round((a[2] + b[0]) / 2, 5)
         cut = split * width
-        rows = [
-            s for s in spans if c[1] * height <= (s.bbox[1] + s.bbox[3]) / 2 <= c[3] * height and s.bbox[0] < cut < s.bbox[2]
-        ]
-        if not rows or any(
-            s.type != ContentType.TEXT or s.content or s.bbox[0] < (c[0] - 0.01) * width or s.bbox[2] > (c[2] + 0.01) * width
-            for s in rows
-        ):
-            continue
         caption_spans = [
             s
             for s in spans
@@ -293,6 +287,23 @@ def _split_adjacent_figure_captions(
             and s.bbox[0] >= (c[0] - 0.01) * width
             and s.bbox[2] <= (c[2] + 0.01) * width
         ]
+        if not caption_spans:
+            continue
+        rows = [s for s in caption_spans if s.bbox[0] < cut < s.bbox[2]]
+        if rows:
+            if any(s.type != ContentType.TEXT or s.content for s in rows):
+                continue
+        else:
+            if any(s.type != ContentType.TEXT or s.content for s in caption_spans):
+                continue
+            has_left_span = any(
+                (s.bbox[0] + s.bbox[2]) / 2 < cut and s.bbox[2] <= cut + 0.005 * width for s in caption_spans
+            )
+            has_right_span = any(
+                (s.bbox[0] + s.bbox[2]) / 2 > cut and s.bbox[0] >= cut - 0.005 * width for s in caption_spans
+            )
+            if not (has_left_span and has_right_span):
+                continue
         first = min(caption_spans, key=lambda s: s.bbox[1])
         line1_spans = [s for s in caption_spans if s.bbox[1] < first.bbox[3]]
         line1_y0 = min(s.bbox[1] for s in line1_spans)
@@ -306,7 +317,7 @@ def _split_adjacent_figure_captions(
             x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
             if not (c[0] * width <= x <= c[2] * width):
                 continue
-            if any(row.bbox[1] <= y <= row.bbox[3] for row in rows) and box[0] < cut < box[2]:
+            if any(s.bbox[1] <= y <= s.bbox[3] for s in caption_spans) and box[0] < cut < box[2]:
                 char_straddles_cut = True
                 break
             if line1_y0 <= y <= line1_y1:
@@ -445,8 +456,7 @@ def _recover_native_drop_caps(
                 or cap_index is None
                 or next_index != cap_index + 1
                 or cap_index in claimed
-                or cap.get("visible") is False
-                or cap.get("text_render_mode") == 3
+                or not _is_char_visible(cap)
             ):
                 continue
             cap_bbox = geometry.tight_bboxes.get(cap_index)
@@ -491,6 +501,201 @@ def _recover_native_drop_caps(
             )
             claimed.add(cap_index)
             break
+
+
+_CLIPPED_EDGE_BLOCK_TYPES = frozenset(
+    {
+        BlockType.TEXT,
+        BlockType.REF_TEXT,
+        BlockType.PAGE_FOOTNOTE,
+        BlockType.LIST,
+        *TITLE_BLOCK_TYPES,
+        RAW_CAPTION,
+        RAW_FOOTNOTE,
+    }
+)
+
+
+def _char_origin(
+    char: dict[str, Any],
+    char_idx: int,
+    origins: dict[int, tuple[float, float]] | None,
+) -> tuple[float, float] | None:
+    """读取字符字典中的基线原点坐标元组。"""
+    origin = origins.get(char_idx) if origins else None
+    if origin is None:
+        origin = char.get("origin")
+    if not isinstance(origin, (tuple, list)) or len(origin) != 2:
+        return None
+    ox, oy = float(origin[0]), float(origin[1])
+    if not (math.isfinite(ox) and math.isfinite(oy)):
+        return None
+    return (ox, oy)
+
+
+def _is_char_visible(char: dict[str, Any]) -> bool:
+    """同时检查 DocVortex 可见性标记（text_is_visible / 旧版 visible）与 PDF 渲染模式。"""
+    return (
+        char.get("text_is_visible") is not False
+        and char.get("visible") is not False
+        and char.get("text_render_mode") not in (3, 7)
+    )
+
+
+def _is_horizontal_visible_single_char(char: dict[str, Any], tight_bboxes: dict[int, BBox]) -> bool:
+    """判断字符记录是否为水平排版的可见单字符。"""
+    char_text = str(char.get("char", ""))
+    char_idx = char.get("char_idx")
+    if (
+        len(char_text) != 1
+        or char_text.isspace()
+        or char_idx is None
+        or not _is_char_visible(char)
+        or DISALLOWED_CONTROL_CHAR_RE.match(char_text) is not None
+    ):
+        return False
+    try:
+        angle = float(char.get("writing_angle", 0.0))
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(angle) or abs(math.degrees(angle)) > 0.1:
+        return False
+    bbox = tight_bboxes.get(char_idx)
+    if bbox is None or not all(math.isfinite(value) for value in bbox):
+        return False
+    return bbox[3] > bbox[1] and bbox[2] > bbox[0]
+
+
+def _recover_clipped_native_edge_chars(
+    page_model_list: list[dict[str, Any]],
+    block_lines: dict[int, list[_AnalyzeLine]],
+    page_size: tuple[float, float],
+    geometry: PDFPageTextGeometry | None,
+    excluded_regions: list[BBox],
+) -> None:
+    """补回因版面框左缘裁切而漏掉、紧邻行首且未被任何块/span认领的原生字符。"""
+    if geometry is None or not geometry.chars:
+        return
+    chars = geometry.chars
+    tight_bboxes = geometry.tight_bboxes
+    origins = geometry.origins
+    all_spans = [span for lines in block_lines.values() for line in lines for span in line.spans]
+    all_block_bboxes: list[tuple[int, BBox]] = []
+    for idx, block_item in enumerate(page_model_list):
+        bbox = _bbox_to_pixel_bbox(block_item.get("bbox"), page_size)
+        if bbox is not None:
+            all_block_bboxes.append((idx, bbox))
+
+    positions_by_char: dict[str, list[int]] = {}
+    for pos, ch in enumerate(chars):
+        if _is_horizontal_visible_single_char(ch, tight_bboxes):
+            positions_by_char.setdefault(str(ch["char"]), []).append(pos)
+
+    claimed: set[int] = set()
+    for block_index, lines in block_lines.items():
+        if not lines:
+            continue
+        block_type = str(page_model_list[block_index].get("type") or page_model_list[block_index].get("label") or "")
+        if block_type not in _CLIPPED_EDGE_BLOCK_TYPES:
+            continue
+        block_bbox = _bbox_to_pixel_bbox(page_model_list[block_index].get("bbox"), page_size)
+        if block_bbox is None:
+            continue
+
+        for line in lines:
+            if not line.spans:
+                continue
+            first_span = line.spans[0]
+            if (
+                first_span.type != ContentType.TEXT
+                or not first_span.content
+                or first_span.image is not None
+                or not first_span.metadata.get("_native_tight_spacing", True)
+            ):
+                continue
+            first_ch = first_span.content[0]
+            if first_ch == "<" or first_ch.isspace():
+                continue
+
+            span_x0, span_y0, span_x1, span_y1 = first_span.bbox
+            candidates: list[int] = []
+            for pos in positions_by_char.get(first_ch, ()):
+                if pos <= 0:
+                    continue
+                tb = tight_bboxes[chars[pos]["char_idx"]]
+                h = tb[3] - tb[1]
+                cx, cy = (tb[0] + tb[2]) / 2, (tb[1] + tb[3]) / 2
+                if h > 0 and span_x0 <= cx <= span_x1 and span_y0 <= cy <= span_y1 and abs(tb[0] - span_x0) <= 2.0 * h:
+                    candidates.append(pos)
+            if not candidates:
+                continue
+
+            cur_pos = min(candidates, key=lambda p: tight_bboxes[chars[p]["char_idx"]][0])
+            cur_ch = chars[cur_pos]
+            cur_tb = tight_bboxes[cur_ch["char_idx"]]
+            recovered: list[tuple[int, str, BBox]] = []
+
+            for _ in range(3):
+                if cur_pos <= 0:
+                    break
+                prev = chars[cur_pos - 1]
+                prev_idx = prev.get("char_idx")
+                cur_idx = cur_ch.get("char_idx")
+                if prev_idx is None or cur_idx is None or prev_idx != cur_idx - 1 or prev_idx in claimed:
+                    break
+                if not _is_horizontal_visible_single_char(prev, tight_bboxes):
+                    break
+                ptb = tight_bboxes[prev_idx]
+                cur_h = cur_tb[3] - cur_tb[1]
+                prev_h = ptb[3] - ptb[1]
+                if cur_h <= 0 or not (0.55 <= prev_h / cur_h <= 1.6):
+                    break
+                o1 = _char_origin(prev, prev_idx, origins)
+                o2 = _char_origin(cur_ch, cur_idx, origins)
+                if o1 is None or o2 is None or abs(o1[1] - o2[1]) > 0.15 * cur_h:
+                    break
+                gap = cur_tb[0] - ptb[2]
+                if not (-0.15 * cur_h <= gap <= 0.35 * cur_h):
+                    break
+                pcx, pcy = (ptb[0] + ptb[2]) / 2, (ptb[1] + ptb[3]) / 2
+                if pcx >= span_x0 or block_bbox[0] - ptb[0] > 2.5 * cur_h:
+                    break
+                if any(box[0] <= pcx <= box[2] and box[1] <= pcy <= box[3] for box in excluded_regions):
+                    break
+                if any(span.bbox[0] <= pcx <= span.bbox[2] and span.bbox[1] <= pcy <= span.bbox[3] for span in all_spans):
+                    break
+                if any(
+                    other_idx != block_index
+                    and other_box[0] <= pcx <= other_box[2]
+                    and other_box[1] <= pcy <= other_box[3]
+                    for other_idx, other_box in all_block_bboxes
+                ):
+                    break
+                recovered.append((prev_idx, str(prev["char"]), ptb))
+                cur_pos -= 1
+                cur_ch = prev
+                cur_tb = ptb
+
+            if recovered:
+                prefix = "".join(ch for _, ch, _ in reversed(recovered))
+                first_span.content = prefix + first_span.content
+                min_x0 = min(ptb[0] for _, _, ptb in recovered)
+                min_y0 = min(ptb[1] for _, _, ptb in recovered)
+                max_x1 = max(ptb[2] for _, _, ptb in recovered)
+                max_y1 = max(ptb[3] for _, _, ptb in recovered)
+                first_span.bbox = (
+                    min(first_span.bbox[0], min_x0),
+                    min(first_span.bbox[1], min_y0),
+                    max(first_span.bbox[2], max_x1),
+                    max(first_span.bbox[3], max_y1),
+                )
+                line.bbox = (
+                    min(line.bbox[0], min_x0),
+                    min(line.bbox[1], min_y0),
+                    max(line.bbox[2], max_x1),
+                    max(line.bbox[3], max_y1),
+                )
+                claimed.update(idx for idx, _, _ in recovered)
 
 
 def _splice_ocr_control_char_repairs(native_text: str, ocr_text: str) -> str:
@@ -643,16 +848,30 @@ def _replace_residual_private_use_text(block_lines: dict[int, list[_AnalyzeLine]
                     span.content = _strip_disallowed_control_chars(_replace_private_use_chars(span.content))
 
 
-def _lines_to_block_content(lines: list[_AnalyzeLine], block_type: str) -> str:
+_NBSP_SPACE_RE = re.compile(r"\u00a0 +| +\u00a0")
+
+
+def _normalize_nbsp(text: str) -> str:
+    """将不间断空格及其相邻的普通空格折叠为单个普通空格。"""
+    return _NBSP_SPACE_RE.sub(" ", text).replace("\u00a0", " ")
+
+
+def _lines_to_block_content(
+    lines: list[_AnalyzeLine],
+    block_type: str,
+    *,
+    attested_compounds: frozenset[tuple[str, str]] | None = None,
+) -> str:
     """将真实行折叠为统一 block content，保留目录/代码换行并处理自然语言跨行连接。"""
     rendered_lines = [rendered for line in lines if (rendered := _render_line_content(line))]
     if not rendered_lines:
         return ""
 
     if block_type == BlockType.INDEX or block_type in CODE_CONTENT_BLOCK_TYPES:
-        return "\n".join(rendered_lines).strip()
+        text = "\n".join(rendered_lines).strip()
+        return text if block_type in CODE_CONTENT_BLOCK_TYPES else _normalize_nbsp(text)
 
-    return merge_text_line_contents(rendered_lines)
+    return _normalize_nbsp(merge_text_line_contents(rendered_lines, attested_compounds=attested_compounds))
 
 
 def _lines_have_native_script_markup(lines: list[_AnalyzeLine]) -> bool:
@@ -687,13 +906,36 @@ def _apply_block_content_and_line_metadata(
         else:
             block_item.pop("lines", None)
 
+    rendered_by_block: dict[int, list[str]] = {}
+    attestation_texts: list[str] = [
+        block_content
+        for block_item in page_model_list
+        if isinstance((block_content := block_item.get("content")), str) and "-" in block_content
+    ]
     for block_idx, lines in block_lines.items():
         block_item = page_model_list[block_idx]
-        block_type = str(block_item.get("type") or block_item.get("label") or "")
         block_content = block_item.get("content")
         has_nonempty_content = bool(block_content.strip()) if isinstance(block_content, str) else bool(block_content)
         if not has_nonempty_content:
-            block_item["content"] = _lines_to_block_content(lines, block_type)
+            rendered_lines = [rendered for line in lines if (rendered := _render_line_content(line))]
+            rendered_by_block[block_idx] = rendered_lines
+            attestation_texts.extend(rendered_lines)
+    attested_compounds = collect_attested_hyphen_compounds(attestation_texts) if attestation_texts else frozenset()
+
+    for block_idx, lines in block_lines.items():
+        block_item = page_model_list[block_idx]
+        block_type = str(block_item.get("type") or block_item.get("label") or "")
+        if block_idx in rendered_by_block:
+            rendered_lines = rendered_by_block[block_idx]
+            if not rendered_lines:
+                block_item["content"] = ""
+            elif block_type == BlockType.INDEX or block_type in CODE_CONTENT_BLOCK_TYPES:
+                text = "\n".join(rendered_lines).strip()
+                block_item["content"] = text if block_type in CODE_CONTENT_BLOCK_TYPES else _normalize_nbsp(text)
+            else:
+                block_item["content"] = _normalize_nbsp(
+                    merge_text_line_contents(rendered_lines, attested_compounds=attested_compounds)
+                )
             if _lines_have_native_script_markup(lines):
                 block_item[PDF_NATIVE_SCRIPT_MARKUP_KEY] = True
 
@@ -880,6 +1122,9 @@ def _fill_window_block_content_and_lines(
         if parse_mode == "txt":
             _recover_rotated_native_text_blocks(page_model_list, block_lines, page_size, span_geometry)
             _recover_native_drop_caps(
+                page_model_list, block_lines, page_size, evidence.geometry, inline_math_regions + table_regions
+            )
+            _recover_clipped_native_edge_chars(
                 page_model_list, block_lines, page_size, evidence.geometry, inline_math_regions + table_regions
             )
         page_block_line_results.append(

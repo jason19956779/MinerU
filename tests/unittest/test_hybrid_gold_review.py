@@ -263,7 +263,50 @@ def test_gui_state_blind_mode_disables_enter(tmp_path: Path) -> None:
     assert "Blind mode" in state.status_message
     assert state.handle_key("0") == "redraw"
     assert state.counts["session_saved"] == 1
+    assert "AGREED" not in state.status_message and "OVERRIDDEN" not in state.status_message
+    assert "Proposal was" not in state.status_message
     assert state.handle_key("esc") == "quit"
+
+
+def test_blind_panel_hides_metadata_and_confusion_tracks_missing_and_unscored(tmp_path: Path) -> None:
+    from tools.hybrid_series.md_table_render import _latex_inner_to_html
+    from tools.hybrid_series.review_gold_gui import _format_panel
+
+    schema = _sample_schema()
+    schema["labels"]["3"] = {"name": "uncertain", "badge": "UNC", "color": "#9CA3AF"}
+    tasks = _sample_tasks(tmp_path)
+    pack_dir = _write_pack(tmp_path, schema, tasks)
+    queue = build_pack_queue(tasks, {})
+    state = GoldGuiState(
+        schema=schema,
+        tasks=tasks,
+        queue=queue,
+        gold_by_id={
+            "id1": {"stable_id": "id1", "gold_label": 1, "gold_label_name": "yes", "review_status": "overridden"},
+        },
+        gold_path=pack_dir / "gold.jsonl",
+        blind=True,
+    )
+    panel = _format_panel(state)
+    assert "Tier 1" not in panel["header_primary"]
+    assert "subtask=" not in panel["header_meta"]
+    assert "overridden" not in panel["prev_review"]
+
+    gold_by_id = {
+        "id0": {"stable_id": "id0", "gold_label": 3, "review_status": "approved"},  # uncertain -> unscored
+        "id1": {"stable_id": "id1", "gold_label": 1, "review_status": "overridden"},  # missing prediction
+        "id2": {"stable_id": "id2", "gold_label": 2, "review_status": "approved"},  # TP
+    }
+    ext = compute_pack_confusion_matrix(schema, tasks, gold_by_id, predictions={"id0": 0, "id2": 2})
+    assert ext["missing_predictions"] == ["id1"]
+    assert ext["missing_prediction_count"] == 1
+    assert ext["unscored_gold_count"] == 1
+    assert ext["multiclass_matrix"]["1"]["MISSING"] == 1
+    assert (ext["overall"]["tp"], ext["overall"]["tn"], ext["overall"]["fp"], ext["overall"]["fn"]) == (1, 0, 0, 0)
+
+    rendered_err = _latex_inner_to_html(r"\unknowncmd{a")
+    assert r"\unknowncmd" in rendered_err
+    assert "md-latex-err" in rendered_err
 
 
 def test_confusion_matrix_and_stats(tmp_path: Path) -> None:
@@ -899,3 +942,59 @@ def test_web_review_gui_ab_zero_typing_and_tier_restriction(tmp_path: Path) -> N
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_q7_blind_suppression_in_web_review_gui_and_prepare_gold_tasks(tmp_path: Path) -> None:
+    """Blind mode strips subtask/evidence_summary/tier/rationale/STATUS headers and uses neutral TARGET boxes."""
+    from tools.hybrid_series import prepare_gold_tasks
+
+    fp = tmp_path / "full.png"
+    fp.write_bytes(b"png")
+    schema = _sample_schema()
+    schema["source_review"] = True
+    tasks = [
+        {
+            "case_index": 0,
+            "stable_id": "tbl0",
+            "pack_id": "G05_test",
+            "split": "dev",
+            "sha256": "abc",
+            "slug": "doc-x",
+            "page_1based": 3,
+            "item_key": "2/0",
+            "review_tier": 1,
+            "subtask": "low_numeric_recall",
+            "proposal_label": 0,
+            "proposal_rationale": "Auto-check flagged this table",
+            "evidence_summary": "low_numeric_recall, recall=0.5",
+            "evidence_detail": "STATUS: empty=False\nNUMERIC RECALL: 0.5\n\nEXTRACTED MARKDOWN:\n| A |\n| - |\n| 1 |",
+            "markdown_source": "| A |\n| - |\n| 1 |",
+            "full_page_image_path": str(fp),
+            "crop_image_path": str(fp),
+        }
+    ]
+    state = GoldGuiState(schema=schema, tasks=tasks, queue=tasks, gold_by_id={}, gold_path=tmp_path / "g.jsonl", blind=True)
+    payload = _serialize_state(state)
+    assert payload["item"]["source_review"] is True
+    assert payload["item"]["review_tier"] is None
+    assert payload["item"]["subtask"] == ""
+    assert "low_numeric_recall" not in payload["item"]["rendered_html"]
+    assert "recall=0.5" not in payload["item"]["rendered_html"]
+    assert "STATUS:" not in payload["raw_text"]
+    assert "NUMERIC RECALL:" not in payload["raw_text"]
+    assert "Auto-check flagged" not in payload["raw_text"]
+    assert payload["raw_text"] == "| A |\n| - |\n| 1 |"
+
+    import inspect
+
+    for fn_name in (
+        "_build_g01_stage1b_roles",
+        "_build_g02_ocr_routing",
+        "_build_g03_glyph_and_spacing",
+        "_build_g04_layout_and_notes",
+        "_build_g05_table_quality",
+        "compile_all_packs",
+    ):
+        sig = inspect.signature(getattr(prepare_gold_tasks, fn_name))
+        assert "blind" in sig.parameters and sig.parameters["blind"].default is False
+

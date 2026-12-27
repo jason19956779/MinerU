@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from docvortex.postprocess.document import model_json_to_middle_json as build_middle_json
 
 from ...config import LLMAidedConfig
@@ -18,8 +20,9 @@ def _build_middle_json(
     page_containers: dict[int, list[list[float]]] | None = None,
     pipeline_metadata: dict[str, object] | None = None,
     pdf_bytes: bytes | None = None,
+    ocr_page_indices: Collection[int] | None = None,
 ) -> MiddleJson:
-    """Route Hybrid PDF post-processing through DocVortex Hybrid projection + SaT resolver."""
+    """将 Hybrid PDF 后处理路由至 DocVortex Hybrid 投影与 SaT 解析器。"""
     if effort == "hybrid" and model_json.metadata.file_suffix == "pdf":
         from docvortex.postprocess.hybrid import project_hybrid_middle_json
 
@@ -38,6 +41,7 @@ def _build_middle_json(
                 resolver_mode="hybrid",
                 page_containers=page_containers,
                 pdf_document=pdf_doc,
+                ocr_page_indices=ocr_page_indices,
             )
         finally:
             if pdf_doc is not None:
@@ -73,6 +77,7 @@ def model_json_to_middle_json(
     page_containers: dict[int, list[list[float]]] | None = None,
     pipeline_metadata: dict[str, object] | None = None,
     pdf_bytes: bytes | None = None,
+    ocr_page_indices: Collection[int] | None = None,
 ) -> MiddleJson:
     """只由宿主显式启用 LLM，DocVortex 的默认后处理完整且独立。"""
     middle_json = _build_middle_json(
@@ -81,6 +86,7 @@ def model_json_to_middle_json(
         page_containers=page_containers,
         pipeline_metadata=pipeline_metadata,
         pdf_bytes=pdf_bytes,
+        ocr_page_indices=ocr_page_indices,
     )
     if model_json.metadata.file_suffix == "pdf":
         apply_llm_aided_postprocess(middle_json, llm_aided_config)
@@ -95,6 +101,7 @@ async def aio_model_json_to_middle_json(
     page_containers: dict[int, list[list[float]]] | None = None,
     pipeline_metadata: dict[str, object] | None = None,
     pdf_bytes: bytes | None = None,
+    ocr_page_indices: Collection[int] | None = None,
 ) -> MiddleJson:
     """确定性处理在线程执行，可选 LLM 增强直接异步等待。"""
     middle_json = await run_sync(
@@ -104,6 +111,7 @@ async def aio_model_json_to_middle_json(
         page_containers=page_containers,
         pipeline_metadata=pipeline_metadata,
         pdf_bytes=pdf_bytes,
+        ocr_page_indices=ocr_page_indices,
     )
     if model_json.metadata.file_suffix == "pdf":
         await aio_apply_llm_aided_postprocess(middle_json, llm_aided_config)

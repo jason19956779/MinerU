@@ -4,7 +4,33 @@ These tools determine what MinerU can claim about accuracy. Treat a change to a 
 
 ## Golden Reviewer
 
-Launch Golden Reviewer from the repository root with `python -m tools.hybrid_series.review_gold_gui --pack PACK_ID --gui`. The standard launcher selects a local port and opens the browser. Use a working pack and preserve the original answers when revising evidence. The name applies to the gold review interface. Existing pack IDs, label formats and module paths stay unchanged.
+Use Golden Reviewer to establish what the **visible PDF** says. Each answer verifies only the property in the question. For example, a correct table value needs the requested row and column, and a correct subscript says nothing about the adjacent measurement.
+
+### Open or resume a review
+
+Run from the MinerU repository root. Replace `PACK_ID` with the working folder name under `benchmark/work/review/hybrid_series/gold_verification/`. Use the project Python environment. The standard launcher chooses a local port and opens the browser.
+
+```powershell
+.venv/Scripts/python.exe -m tools.hybrid_series.review_gold_gui --pack PACK_ID --stats
+.venv/Scripts/python.exe -m tools.hybrid_series.review_gold_gui --pack PACK_ID --gui
+```
+
+Check the pack name, question count and missing images before starting. For packs with system proposals, add `--blind` to the GUI command for independent review. Source-only packs such as G18 already hide predictions. Never point the GUI at a frozen archive.
+
+### Answer one case
+
+1. Read the question and instructions above the evidence. Follow the choices on screen. The shortcuts below describe G18-style source questions. Older packs can assign different meanings to the numbers.
+2. Inspect the blue box. Use **V** for detail, **F** for the full page, **X** for adjacent pages when available, and **+** or **−** to zoom. Check table headers, column breaks, captions and footnote context before answering.
+3. Press **1**, type the requested answer, then press **Enter** in the editor or click **Save & next**. Preserve signs, case, scripts, punctuation and units as requested. For a form with several fields, complete the required fields and leave inapplicable optional fields blank. **Save draft** keeps the case open. If the case stays open, check the validation message and submit the answer.
+4. Select **2 — Cannot tell** when the evidence is ambiguous or **3 — Wrong region** when the target is misplaced. Both record an unresolved decision. **S** skips the case without a decision. Never guess or use a model answer to fill a gap.
+5. Use **B** to go back within the session. Use **Q** outside the editor to quit. Rerun the same GUI command to resume unanswered cases. A completed queue normally opens no browser. Use `--stats` to confirm the remaining count.
+
+### Verify and freeze the standard
+
+1. Before review, freeze the question pack with its schema, source identities, questions and images. After review, preserve the working pack including `gold.jsonl` under a different snapshot ID. Use the [benchmark freeze procedure](../benchmark/README.md#storage-and-identity) with a fresh ID each time. Drafts and session save counts cannot establish completion.
+2. Match decisions to the frozen tasks by stable ID, source hash and physical page. Verify question and image integrity, one decision per task, allowed labels and required text. Investigate missing or duplicate records. Count uncertain and wrong-region decisions separately. The [G18 checks](../experiment/hybrid_v2/RELEASE_ROADMAP.md#verify-g18-with-golden-reviewer) illustrate this distinction.
+3. Compare suspicious answers with the page and ask the reviewer to resolve discrepancies. Preserve the original answer, evidence, correction and reason. If the evidence or question changes, issue a new task and review it again. Use `--re-review` only on a separate editable copy after freezing the original because saving can replace an existing answer.
+4. Freeze a versioned reference file and its digest with the eligible properties, exclusions and adjudications. Check the digest before scoring. Use the task-specific scoring procedure against delivered Markdown in both modes. The GUI's reviewed count and proposal agreement do not measure transcription accuracy.
 
 ## Ownership
 

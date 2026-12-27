@@ -1249,7 +1249,7 @@ def _ensure_managed_parse_server_tier_available(tier: ManagedServerTier, param: 
 
 def _ensure_managed_parse_server_models_ready(tier: ManagedServerTier, param: str) -> None:
     """检查上限所需的共享模型，并给出真实可用的模型下载参数。"""
-    model_tier = model_tier_for_server_tiers((tier,))
+    model_tier = "hybrid" if tier == "hybrid" else model_tier_for_server_tiers((tier,))
     assert model_tier is not None
     missing_repos: list[str] = []
     for repo in model_repos_for_tier(model_tier):
@@ -1277,9 +1277,10 @@ def _format_missing_model_repo(repo: ModelRepo, missing_paths: list[str]) -> str
 
 def _validate_managed_parse_server_tier(value: str, param: str) -> ManagedServerTier:
     if value not in MANAGED_SERVER_TIERS:
+        expected = ", ".join(MANAGED_SERVER_TIERS)
         raise InvalidRequestError(
             "invalid_config_value",
-            "parse_server.local.managed_tier must be one of: basic, standard, advanced.",
+            f"parse_server.local.managed_tier must be one of: {expected}.",
             param,
         )
     return cast(ManagedServerTier, value)

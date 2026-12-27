@@ -226,11 +226,25 @@ def _run_local(out_dir: Path, repo_root: Path, dv_src: Path) -> int:
 def _strip_asset_paths(obj: Any) -> Any:
     """Replace volatile generated asset filenames with placeholders for structural equality checks."""
     if isinstance(obj, dict):
-        return {k: ("<asset>" if k == "path" and isinstance(v, str) and v.startswith("images/") else _strip_asset_paths(v))
-                for k, v in obj.items()}
+        return {
+            k: (
+                "<asset>"
+                if k in {"path", "image_path"} and isinstance(v, str) and v.startswith("images/")
+                else _strip_asset_paths(v)
+            )
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
         return [_strip_asset_paths(v) for v in obj]
     return obj
+
+
+def _page_by_idx(middle_dict: dict[str, Any], page_idx: int) -> dict[str, Any]:
+    """Locate a page dict by physical page_idx instead of positional list indexing."""
+    for page in middle_dict.get("pages", []):
+        if isinstance(page, dict) and page.get("page_idx") == page_idx:
+            return page
+    raise KeyError(f"Page index {page_idx} not found in middle_json")
 
 
 def _page_asset_digests(assets_map: dict[str, str], page_idx: int) -> list[str]:
@@ -441,7 +455,7 @@ def _analyze(run_root: Path, repo_root: Path) -> int:
         rc2_dir = arm_runs["rc2_1"][sha12]
         rc2_mid = json.loads((rc2_dir / "middle.json").read_text(encoding="utf-8"))
         rc2_assets = json.loads((rc2_dir / "assets.json").read_text(encoding="utf-8"))
-        rc2_page = rc2_mid["pages"][page_idx]
+        rc2_page = _page_by_idx(rc2_mid, page_idx)
         rc2_page_norm = _strip_asset_paths(rc2_page)
         rc2_page_assets = _page_asset_digests(rc2_assets, page_idx)
 
@@ -481,10 +495,13 @@ def _analyze(run_root: Path, repo_root: Path) -> int:
                 continue
             mid = json.loads((run_dir / "middle.json").read_text(encoding="utf-8"))
             assets = json.loads((run_dir / "assets.json").read_text(encoding="utf-8"))
-            page_dict = mid["pages"][page_idx]
+            page_dict = _page_by_idx(mid, page_idx)
             page_eq = _strip_asset_paths(page_dict) == rc2_page_norm
             assets_eq = _page_asset_digests(assets, page_idx) == rc2_page_assets
             matched = page_eq and assets_eq
+            ref_str = str(item.get("reference") or "").strip()
+            page_flat = _page_text_preview(page_dict, limit=100_000)
+            ref_present = (ref_str in page_flat) if ref_str else None
             if matched:
                 arm_target_match_counts[name]["matched_rc2_1_page"] += 1
             else:
@@ -494,12 +511,14 @@ def _analyze(run_root: Path, repo_root: Path) -> int:
                 "matches_rc2_1_target_page": matched,
                 "page_dict_eq": page_eq,
                 "target_assets_eq": assets_eq,
+                "reference_substring_present": ref_present,
             }
             if not matched:
                 div_entry["arms"][name] = {
                     "matches_rc2_1_target_page": False,
                     "page_dict_eq": page_eq,
                     "target_assets_eq": assets_eq,
+                    "reference_substring_present": ref_present,
                     "page_preview": _page_text_preview(page_dict),
                 }
             else:
@@ -532,12 +551,12 @@ def _analyze(run_root: Path, repo_root: Path) -> int:
                     if ta == tb:
                         sims.append(1.0)
                     else:
-                        sims.append(difflib.SequenceMatcher(None, ta, tb, autojunk=False).quick_ratio())
+                        sims.append(difflib.SequenceMatcher(None, ta.splitlines(), tb.splitlines()).ratio())
             pairwise[f"{a_name}__vs__{b_name}"] = {
                 "docs_compared": compared,
                 "byte_identical_counts": exact_counts,
-                "default_md_mean_quick_ratio": round(statistics.mean(sims), 6) if sims else None,
-                "default_md_min_quick_ratio": round(min(sims), 6) if sims else None,
+                "default_md_mean_ratio": round(statistics.mean(sims), 6) if sims else None,
+                "default_md_min_ratio": round(min(sims), 6) if sims else None,
             }
 
     analysis_dir = run_root / "analysis"

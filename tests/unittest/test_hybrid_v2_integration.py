@@ -317,7 +317,6 @@ def test_aio_process_hybrid_ocr_fast_path_skips_empty_pages_and_dedups_ocr_det(
 
     monkeypatch.setattr(hc, "_prepare_pdf_window", _fake_prepare)
     monkeypatch.setattr(hc, "_apply_window_layout_rescue", lambda *_a, **_kw: None)
-    monkeypatch.setattr(hc, "_ocr_segment", lambda *_a, **_kw: None)
     monkeypatch.setattr(hc, "_prepare_window_result", lambda _inp, res, **_kw: res)
     monkeypatch.setattr(hc, "_finish_locked_window", _fake_finish)
     monkeypatch.setattr(hc, "_finalize_hybrid_window_post_vlm", lambda _d, _w, _i, pages, _s, **_kw: pages)
@@ -550,7 +549,6 @@ def test_ocr_with_image_analysis_mixed_guarded_visual_and_fast_ocr_ordering(
 
     monkeypatch.setattr(hc, "_prepare_pdf_window", _fake_prepare)
     monkeypatch.setattr(hc, "_apply_window_layout_rescue", lambda *_a, **_kw: None)
-    monkeypatch.setattr(hc, "_ocr_segment", lambda *_a, **_kw: None)
     monkeypatch.setattr(hc, "_prepare_window_result", lambda _inp, res, **_kw: res)
     monkeypatch.setattr(hc, "_finish_pdf_window", lambda _inp, res, **_kw: res)
     monkeypatch.setattr(hc, "_finish_locked_window", lambda _inp, res, **_kw: res)
@@ -668,3 +666,319 @@ def test_real_ppocrv6_onnx_dual_tier_cjk_mixed_and_rejection(monkeypatch: pytest
     noisy_blocks = [[{"type": BlockType.TEXT, "bbox": [0.0, 0.0, 1.0, 1.0], "angle": 0}]]
     rem_noisy, acc_noisy, _det_noisy, _keys_noisy = apply_fast_ocr_priority(noisy_blocks, [[]], [noisy_img], ctx)
     assert acc_noisy == [[]] and len(rem_noisy[0]) == 1, "uncovered dark ink block must be rejected by ink guard"
+
+
+def test_aio_ocr_segment_splits_two_figure_caption_without_sync_vlm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Async OCR path splits two-figure captions via aio_batch_extract_with_layout without calling sync VLM."""
+    monkeypatch.setenv("MINERU_DUAL_TIER_OCR", "0")
+    w, h = 1000, 500
+    arr = np.full((h, w, 3), 255, dtype=np.uint8)
+    # Dark ink under each side of the caption band (y=130..150) leaving a single white gutter at x=450..550.
+    arr[130:150, 100:450] = 0
+    arr[130:150, 550:900] = 0
+    fig_left = {"type": BlockType.IMAGE, "bbox": [0.10, 0.05, 0.48, 0.25], "angle": 0, "tag": "fig1"}
+    fig_right = {"type": BlockType.IMAGE, "bbox": [0.52, 0.05, 0.90, 0.25], "angle": 0, "tag": "fig2"}
+    caption = {
+        "type": "caption",
+        "bbox": [0.10, 0.26, 0.90, 0.30],
+        "angle": 0,
+        "content": "Figure 1: Alpha plot. Figure 2: Beta plot.",
+    }
+
+    class _AsyncOnlyVlm:
+        def __init__(self) -> None:
+            self.async_calls: list[list[dict[str, Any]]] = []
+
+        def batch_extract_with_layout(self, *_a: Any, **_kw: Any) -> Any:
+            raise AssertionError("sync batch_extract_with_layout must not be called on async OCR path")
+
+        async def aio_batch_extract_with_layout(
+            self, images: list[Any], blocks_list: list[list[dict[str, Any]]], **_kw: Any
+        ) -> list[list[dict[str, Any]]]:
+            del images
+            self.async_calls.append([dict(b) for b in blocks_list[0]])
+            if len(self.async_calls) == 1:
+                return [[dict(b) for b in blocks_list[0]]]
+            left_box, right_box = [b["bbox"] for b in blocks_list[0]]
+            return [
+                [
+                    {"type": "caption", "bbox": left_box, "content": "Figure 1: Alpha plot."},
+                    {"type": "caption", "bbox": right_box, "content": "Figure 2: Beta plot."},
+                ]
+            ]
+
+    monkeypatch.setattr(
+        hc,
+        "_prepare_pdf_window",
+        lambda _fb, _doc, window, **_kw: _make_window_state(window, [Image.fromarray(arr)], [[fig_left, fig_right, caption]]),
+    )
+    monkeypatch.setattr(hc, "_apply_window_layout_rescue", lambda *_a, **_kw: None)
+    monkeypatch.setattr(hc, "_prepare_window_result", lambda _inp, res, **_kw: res)
+    monkeypatch.setattr(hc, "_finish_locked_window", lambda _inp, res, **_kw: res)
+    monkeypatch.setattr(hc, "_finalize_hybrid_window_post_vlm", lambda _d, _w, _i, pages, _s, **_kw: pages)
+    monkeypatch.setattr(hc, "trim_process_heap", lambda: None)
+
+    vlm = _AsyncOnlyVlm()
+    out = asyncio.run(
+        hc.aio_process_hybrid_pdf_pages(
+            b"%PDF",
+            _make_fake_doc(1),
+            parse_mode="ocr",
+            image_analysis=False,
+            hybrid_model=SimpleNamespace(device="cpu", layout_model=None, ocr_model=None),
+            vlm_predictor=vlm,
+            window_size=1,
+        )
+    )
+    assert len(vlm.async_calls) == 2
+    assert [b["type"] for b in out[0]] == [BlockType.IMAGE, "caption", BlockType.IMAGE, "caption"]
+    assert out[0][1]["content"] == "Figure 1: Alpha plot."
+    assert out[0][3]["content"] == "Figure 2: Beta plot."
+    assert out[0][1]["bbox"][2] == pytest.approx(0.4995, abs=1e-4)
+    assert out[0][3]["bbox"][0] == pytest.approx(0.4995, abs=1e-4)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_hybrid_inline_vlm_uses_text_recognition_sync_and_async(
+    monkeypatch: pytest.MonkeyPatch, is_async: bool
+) -> None:
+    """Both sync and async Hybrid inline VLM dispatch use batch_recognize_text, not equation layout prompts."""
+    captured_inline_outputs: list[Any] = []
+    rec_calls: list[tuple[str, int]] = []
+    crop_imgs = [Image.new("RGB", (40, 20), (255, 255, 255)) for _ in range(3)]
+    expected_outputs = [r"\(D_{sim} = 2.5\mathrm{m}\)", r"\(p < 0.001\)", None]
+
+    class _InlineVlm:
+        def batch_extract_with_layout(
+            self, images: list[Any], blocks_list: list[list[dict[str, Any]]], **_kw: Any
+        ) -> list[list[dict[str, Any]]]:
+            del images
+            assert not any(
+                b.get("type") == "equation" for pb in blocks_list for b in pb
+            ), "inline crops must not be dispatched with equation layout prompt"
+            return [list(pb) for pb in blocks_list]
+
+        async def aio_batch_extract_with_layout(
+            self, images: list[Any], blocks_list: list[list[dict[str, Any]]], **_kw: Any
+        ) -> list[list[dict[str, Any]]]:
+            return self.batch_extract_with_layout(images, blocks_list, **_kw)
+
+        def batch_recognize_text(self, images: list[Any]) -> list[Any]:
+            assert images is crop_imgs
+            rec_calls.append(("sync", len(images)))
+            return list(expected_outputs)
+
+        async def aio_batch_recognize_text(self, images: list[Any]) -> list[Any]:
+            assert images is crop_imgs
+            rec_calls.append(("async", len(images)))
+            return list(expected_outputs)
+
+    def _fake_prepare(_fb: bytes, _doc: Any, window: Any, **_kw: Any) -> SimpleNamespace:
+        page_img = Image.new("RGB", (120, 120), (255, 255, 255))
+        return _make_window_state(
+            window,
+            [page_img],
+            [[{"type": BlockType.TEXT, "bbox": [0.1, 0.1, 0.9, 0.3], "content": "hello"}]],
+        )
+
+    def _fake_prepare_result(inputs: Any, res: Any, **_kw: Any) -> Any:
+        inputs.inline_recognition = SimpleNamespace(
+            crops=[SimpleNamespace(page_index=0, formula_index=i) for i in range(3)],
+            images=crop_imgs,
+            formulas=[[{"bbox": [10.0, 10.0, 50.0, 30.0]} for _ in range(3)]],
+        )
+        return res
+
+    class _FakeInlineDoc:
+        def __init__(self, base: Any) -> None:
+            self._base = base
+            self.page_count = base.page_count
+
+        def get_render_session(self, *args: Any, **kwargs: Any) -> Any:
+            return self._base.get_render_session(*args, **kwargs)
+
+        def __getitem__(self, _idx: int) -> Any:
+            return SimpleNamespace(size=(120.0, 120.0), get_chars=lambda: [])
+
+    def _fake_finish(inputs: Any, res: Any, **_kw: Any) -> Any:
+        captured_inline_outputs.append(inputs.inline_outputs)
+        return res
+
+    monkeypatch.setattr(hc, "_prepare_pdf_window", _fake_prepare)
+    monkeypatch.setattr(hc, "_apply_window_layout_rescue", lambda *_a, **_kw: None)
+    monkeypatch.setattr(hc, "_prepare_window_result", _fake_prepare_result)
+    monkeypatch.setattr(hc, "_finish_pdf_window", _fake_finish)
+    monkeypatch.setattr(hc, "_finish_locked_window", _fake_finish)
+    monkeypatch.setattr(hc, "_finalize_hybrid_window_post_vlm", lambda _d, _w, _i, pages, _s, **_kw: pages)
+    monkeypatch.setattr(hc, "trim_process_heap", lambda: None)
+
+    vlm = _InlineVlm()
+    fake_hybrid = SimpleNamespace(device="cpu", layout_model=None, ocr_model=None)
+    fake_doc = _FakeInlineDoc(_make_fake_doc(1))
+    try:
+        if is_async:
+            asyncio.run(
+                hc.aio_process_hybrid_pdf_pages(
+                    b"%PDF",
+                    fake_doc,
+                    parse_mode="txt",
+                    image_analysis=False,
+                    hybrid_model=fake_hybrid,
+                    vlm_predictor=vlm,
+                    window_size=1,
+                )
+            )
+        else:
+            hc.process_hybrid_pdf_pages(
+                b"%PDF",
+                fake_doc,
+                parse_mode="txt",
+                image_analysis=False,
+                hybrid_model=fake_hybrid,
+                vlm_predictor=vlm,
+                window_size=1,
+            )
+    finally:
+        for im in crop_imgs:
+            im.close()
+
+    assert rec_calls == [("async" if is_async else "sync", 3)]
+    assert captured_inline_outputs == [expected_outputs]
+
+
+def test_reportlab_hybrid_sync_and_async_pipeline_parity() -> None:
+    """Real ReportLab PDF runs unmocked process/aio_process_hybrid_pdf_pages -> project_hybrid_middle_json."""
+    import io
+
+    from docvortex.document.pdf import PDFDocument
+    from docvortex.postprocess.hybrid import project_hybrid_middle_json
+    from docvortex.render import RenderMode, render_markdown
+    from docvortex.schema import ModelJson
+    from reportlab.lib.pagesizes import letter
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 700, "Hybrid integration test paragraph with native text extraction.")
+    c.drawString(72, 660, "Inline notation x + y = 3 appears on this line.")
+    c.save()
+    pdf_bytes = buf.getvalue()
+
+    class _StubLayout:
+        def batch_predict(self, images: list[Image.Image], batch_size: int = 8) -> list[list[dict[str, Any]]]:
+            assert batch_size >= 1
+            out: list[list[dict[str, Any]]] = []
+            for img in images:
+                w, h = img.size
+                out.append(
+                    [
+                        {
+                            "label": "text",
+                            "bbox": [int(0.08 * w), int(0.08 * h), int(0.92 * w), int(0.22 * h)],
+                            "score": 0.99,
+                            "angle": 0,
+                        },
+                        {
+                            "label": "inline_formula",
+                            "bbox": [int(0.20 * w), int(0.145 * h), int(0.36 * w), int(0.180 * h)],
+                            "score": 0.95,
+                            "angle": 0,
+                        },
+                    ]
+                )
+            return out
+
+    class _StubOcrDet:
+        def batch_predict(self, crops: list[np.ndarray], _batch_size: int = 8, **_kw: Any) -> list[tuple[np.ndarray, float]]:
+            return [(np.empty((0, 4, 2), dtype=np.float32), 0.0) for _ in crops]
+
+        def ocr(self, crops: list[np.ndarray], **_kw: Any) -> list[list[tuple[str, float]]]:
+            return [[] for _ in crops]
+
+    class _StubVlm:
+        def batch_extract_with_layout(
+            self,
+            images: list[Image.Image],
+            blocks_list: list[list[dict[str, Any]]],
+            **_kw: Any,
+        ) -> list[list[dict[str, Any]]]:
+            return [
+                [
+                    {
+                        "type": blk["type"],
+                        "bbox": list(blk["bbox"]),
+                        "angle": blk.get("angle", 0),
+                        "content": "Hybrid integration test paragraph with native text extraction.",
+                    }
+                    for blk in page_blks
+                ]
+                for _im, page_blks in zip(images, blocks_list)
+            ]
+
+        async def aio_batch_extract_with_layout(
+            self,
+            images: list[Image.Image],
+            blocks_list: list[list[dict[str, Any]]],
+            **_kw: Any,
+        ) -> list[list[dict[str, Any]]]:
+            return self.batch_extract_with_layout(images, blocks_list)
+
+        inline_calls: list[tuple[str, int]] = []
+
+        def batch_recognize_text(self, images: list[Image.Image]) -> list[str]:
+            self.inline_calls.append(("sync", len(images)))
+            return [r"\(x + y = 3\)" for _ in images]
+
+        async def aio_batch_recognize_text(self, images: list[Image.Image]) -> list[str]:
+            self.inline_calls.append(("async", len(images)))
+            return [r"\(x + y = 3\)" for _ in images]
+
+    ocr_stub = _StubOcrDet()
+    hybrid_model = SimpleNamespace(
+        device="cpu",
+        layout_model=_StubLayout(),
+        ocr_model=SimpleNamespace(text_detector=ocr_stub, ocr=ocr_stub.ocr),
+        mfr_model=SimpleNamespace(batch_predict=lambda mfd, *_a, **_kw: [[] for _ in mfd]),
+    )
+    vlm = _StubVlm()
+
+    with PDFDocument(pdf_bytes) as doc:
+        sync_pages = hc.process_hybrid_pdf_pages(
+            pdf_bytes,
+            doc,
+            parse_mode="txt",
+            image_analysis=False,
+            hybrid_model=hybrid_model,
+            vlm_predictor=vlm,
+            window_size=1,
+        )
+    with PDFDocument(pdf_bytes) as doc:
+        async_pages = asyncio.run(
+            hc.aio_process_hybrid_pdf_pages(
+                pdf_bytes,
+                doc,
+                parse_mode="txt",
+                image_analysis=False,
+                hybrid_model=hybrid_model,
+                vlm_predictor=vlm,
+                window_size=1,
+            )
+        )
+
+    assert sync_pages == async_pages
+    model = ModelJson.model_validate(
+        {
+            "schema": "docvortex.model",
+            "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "test"}},
+            "page_index_map": [0],
+            "pages": sync_pages,
+        }
+    )
+    middle, _report = project_hybrid_middle_json(model, continuation_resolver=None, resolver_mode="hybrid")
+    md = render_markdown(middle, mode=RenderMode.DEFAULT)
+    assert "Hybrid integration test paragraph with native text extraction." in md
+    assert vlm.inline_calls == [("sync", 1), ("async", 1)]
+

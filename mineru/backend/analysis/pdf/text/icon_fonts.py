@@ -54,6 +54,8 @@ _SYMBOL_RESCUE_EXCLUDED_BLOCK_TYPES: frozenset[str] = frozenset(
     }
 )
 _SYMBOL_RESCUE_FORMULA_LABELS: frozenset[str] = frozenset({"inline_formula", "display_formula", "formula_number"})
+# Standard prose typographic punctuation already decoded cleanly to Unicode should not trigger formula rescue.
+_SYMBOL_RESCUE_PROSE_PUNCT: frozenset[str] = frozenset("\u2026\u2014\u2018\u2019\u201c\u201d")
 
 _GLYPH_NAME_TO_TEXT: dict[str, str] = {
     "robot": "[robot]",
@@ -502,7 +504,11 @@ def collect_uncovered_proprietary_symbol_formula_items(
         ch = str(_char_attr(ch_info, "char", "") or "")
         if not ch:
             continue
-        is_sym = (not ch.isspace()) and is_proprietary_symbol_font_name(extract_char_font_name(ch_info))
+        is_sym = (
+            (not ch.isspace())
+            and (ch not in _SYMBOL_RESCUE_PROSE_PUNCT)
+            and is_proprietary_symbol_font_name(extract_char_font_name(ch_info))
+        )
         if is_sym:
             has_any_symbol = True
         visible_chars.append((box[0], box[1], box[2], box[3], ch, is_sym))

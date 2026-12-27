@@ -54,6 +54,7 @@ from .text.icon_fonts import (
     is_proprietary_symbol_font_name,
     transcribe_emojis_to_plain_text,
 )
+from .table_retry import _extract_native_table_text, _extract_normalized_numbers
 from .text.native import DISALLOWED_CONTROL_CHAR_RE
 
 if TYPE_CHECKING:
@@ -85,6 +86,10 @@ _NATIVE_TABLE_INTERNAL_BLOCK_COVERAGE = 0.9
 _NATIVE_TABLE_OVERLAP_FALLBACK_COVERAGE = 0.8
 _NATIVE_HIGH_SOURCE_ORDER_KEY = "_native_table_source_order"
 _NATIVE_TABLE_NUM_TOKEN_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
+_SPLIT_HEADER_ROW1_RE = re.compile(
+    r"<tr[^>]*>\s*<t[dh][^>]*>(?P<h0>[^<]*)</t[dh]>.*?</tr>\s*<tr[^>]*>\s*<t[dh][^>]*>\s*(?P<r1>[a-z][^<]{1,40})<br\s*/?>",
+    re.IGNORECASE | re.DOTALL,
+)
 _NATIVE_TABLE_GLUED_WORDS_RE = re.compile(r"[a-z]{3,}[A-Z][a-z]{2,}")
 _VLM_CLOSING_PUNCT = frozenset(")]},.;:!?↑↓")
 _VLM_OPENING_PUNCT = frozenset("([{")
@@ -258,6 +263,14 @@ def _extract_native_table_char_evidence(
     return has_corrupted_icon_font, words_all, words_long
 
 
+def _native_table_strict_gate_enabled() -> bool:
+    """判断是否显式启用 W6-2 原生表格严格门控开关（MINERU_NATIVE_TABLE_STRICT_GATE）。"""
+    raw = os.getenv("MINERU_NATIVE_TABLE_STRICT_GATE")
+    if raw is None or not raw.strip():
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _native_table_rejection_reason(
     html_code: str,
     table_page: Any,
@@ -284,6 +297,14 @@ def _native_table_rejection_reason(
     if max_width == 1 and (numeric_token_count >= 20 or max_cell_chars >= 600 or (row_count <= 2 and total_cell_chars >= 600)):
         return "collapsed_single_col"
 
+    if max_width >= 2 and row_count >= 2:
+        split_m = _SPLIT_HEADER_ROW1_RE.search(html_code)
+        if split_m is not None:
+            h0 = html.unescape(split_m.group("h0")).strip()
+            r1 = html.unescape(split_m.group("r1")).strip()
+            if 1 <= len(h0.split()) <= 3 and not h0.endswith(".") and r1 and r1[0].islower():
+                return "split_header_into_row1"
+
     has_corrupted_icon_font, native_words_all, native_words_long = _extract_native_table_char_evidence(
         table_page,
         table_bbox,
@@ -291,6 +312,30 @@ def _native_table_rejection_reason(
     )
     if has_corrupted_icon_font:
         return "corrupted_icon_font"
+
+    if _native_table_strict_gate_enabled():
+        if len(widths) >= 2 and len(set(widths)) > 1:
+            return "non_rectangular"
+        raw_size = getattr(table_page, "size", None)
+        if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2 and float(raw_size[0]) > 0 and float(raw_size[1]) > 0:
+            pw, ph = float(raw_size[0]), float(raw_size[1])
+            norm_box = (
+                max(0.0, min(1.0, table_bbox[0] / pw)),
+                max(0.0, min(1.0, table_bbox[1] / ph)),
+                max(0.0, min(1.0, table_bbox[2] / pw)),
+                max(0.0, min(1.0, table_bbox[3] / ph)),
+            )
+            native_text = _extract_native_table_text(table_page, norm_box)
+            nat_cnt = _extract_normalized_numbers(native_text) if native_text else Counter()
+            native_total = sum(nat_cnt.values())
+            if native_total >= 6:
+                htm_cnt = _extract_normalized_numbers(" ".join(cell_texts))
+                matched_cnt = nat_cnt & htm_cnt
+                matched_total = sum(matched_cnt.values())
+                native_neg = sum(v for k, v in nat_cnt.items() if k.startswith("-"))
+                neg_matched = sum(v for k, v in matched_cnt.items() if k.startswith("-"))
+                if matched_total / native_total < 0.90 or neg_matched < native_neg:
+                    return "low_numeric_recall"
 
     if native_words_long and len(cell_texts) >= 2:
         sliced_words: set[str] = set()
@@ -313,6 +358,12 @@ def _native_table_rejection_reason(
                     glued_tokens.add(tok)
                     if len(glued_tokens) >= 2:
                         return "glued_words_dropped_space"
+
+    if len(native_words_long) >= 6:
+        joined_cells = " ".join(cell_texts)
+        matched_long = sum(1 for word in native_words_long if word in joined_cells)
+        if matched_long / len(native_words_long) < 0.65:
+            return "interleaved_or_dropped_words"
 
     return None
 
@@ -1152,7 +1203,7 @@ def _postprocess_vlm_table_html_for_window(
             raw_html = block.get("content")
             if not isinstance(raw_html, str) or not raw_html.strip():
                 continue
-            is_native_tbody = "<tbody>" in raw_html.lower()
+            is_native_tbody = block.pop("_table_source", None) == "native" or "<tbody>" in raw_html.lower()
             updated = raw_html if is_native_tbody else _unmerge_underlined_mean_sd_fractions(raw_html)
             if parse_mode == "txt" and page_size is not None:
                 table_bbox = _sidecar_bbox_to_page_bbox(block.get("bbox"), page_size, render_scale)
@@ -2234,6 +2285,7 @@ def _apply_native_txt_table_priority(
                     )
                     if rejection_reason is None:
                         table_block["content"] = table_html
+                        table_block["_table_source"] = "native"
                         accepted_entries.append(table_entry)
                         accepted += 1
                         native_ok = True
@@ -2284,6 +2336,7 @@ def _apply_native_txt_table_priority(
                     logger.debug(f"Stage-2 slanet native table failed: page_idx={page_idx}, error={exc}")
                 if slanet_html is not None:
                     table_block["content"] = slanet_html
+                    table_block["_table_source"] = "native"
                     accepted_entries.append(table_entry)
                     accepted += 1
                     native_ok = True
@@ -2315,6 +2368,7 @@ def _apply_native_txt_table_priority(
                     logger.debug(f"Stage-2b vector-banded native table failed: page_idx={page_idx}, error={exc}")
                 if vb_html is not None:
                     table_block["content"] = vb_html
+                    table_block["_table_source"] = "native"
                     accepted_entries.append(table_entry)
                     accepted += 1
                     native_ok = True

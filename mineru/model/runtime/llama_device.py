@@ -127,4 +127,46 @@ def llama_engine_scope(selection: LlamaSelection) -> Iterator[None]:
                     os.environ[name] = value
 
 
-__all__ = ["DEFAULT_GPU_THREADS", "LlamaSelection", "default_llama_threads", "llama_engine_scope", "resolve_llama_device"]
+def verify_llama_vulkan_availability(selection: LlamaSelection) -> LlamaSelection:
+    """Guard Linux Vulkan llama.cpp initialization against silent CPU fallback when no Vulkan ICD is present."""
+    if sys.platform != "linux" or selection.device not in {"gpu", "native"}:
+        return selection
+    requested = os.environ.get("MINERU_LLAMA_CPP_BACKEND", "auto")
+    if requested not in {"auto", "vulkan"}:
+        return selection
+    from .vulkan import enumerate_vulkan_devices
+
+    try:
+        devices = enumerate_vulkan_devices(include_memory=False)
+    except Exception as exc:
+        if requested == "vulkan":
+            raise RuntimeError(
+                f"MINERU_LLAMA_CPP_BACKEND=vulkan requested, but no Vulkan GPU device/ICD is available: {exc}"
+            ) from exc
+        logger.warning(
+            "No usable Vulkan GPU ICD detected ({}); falling back llama.cpp from '{}' to CPU "
+            "(uncapped threads). Use vllm on headless CUDA containers.",
+            exc,
+            selection.device,
+        )
+        return LlamaSelection("cpu", reason="no_vulkan_gpu_fallback")
+    if devices:
+        return selection
+    if requested == "vulkan":
+        raise RuntimeError("MINERU_LLAMA_CPP_BACKEND=vulkan requested, but no Vulkan GPU device/ICD is available.")
+    logger.warning(
+        "No hardware Vulkan GPU device visible; falling back llama.cpp from '{}' to CPU "
+        "(uncapped threads). Use vllm on headless CUDA containers.",
+        selection.device,
+    )
+    return LlamaSelection("cpu", reason="no_vulkan_gpu_fallback")
+
+
+__all__ = [
+    "DEFAULT_GPU_THREADS",
+    "LlamaSelection",
+    "default_llama_threads",
+    "llama_engine_scope",
+    "resolve_llama_device",
+    "verify_llama_vulkan_availability",
+]

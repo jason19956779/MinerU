@@ -92,21 +92,22 @@ def _mock_child_lifecycle(
 
 @pytest.mark.parametrize("operation", ["set", "unset"])
 def test_config_api_invalidates_old_tier_before_return(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
-    """配置 API 返回时旧 basic 服务已不可路由，unset 回到默认 standard 也遵守此约束。"""
+    """配置 API 返回时旧 basic 服务已不可路由，unset 回到默认 hybrid 也遵守此约束。"""
 
     async def _run() -> None:
         """经 HTTP API 保存配置，然后检查真实状态投影和路由行为。"""
         cfg, server, parse_svc, health, checker = await _services(tmp_path, monkeypatch)
         old_remote = health.remote
+        expected = "standard" if operation == "set" else "hybrid"
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://doclib", headers=DOCLIB_AUTH_HEADERS
         ) as client:
             url = "/api/v1/configs/parse_server.local.managed_tier"
             response = await client.put(url, json={"value": "standard"}) if operation == "set" else await client.delete(url)
         assert response.status_code == 200
-        assert response.json()["value"] == "standard"
-        assert await cfg.get("parse_server.local.managed_tier") == "standard"
-        assert health.managed_tier == "standard"
+        assert response.json()["value"] == expected
+        assert await cfg.get("parse_server.local.managed_tier") == expected
+        assert health.managed_tier == expected
         assert health.running_managed_tier == "basic"
         assert health.local_starting is False
         assert health.local.probe.healthy is False
@@ -114,7 +115,7 @@ def test_config_api_invalidates_old_tier_before_return(tmp_path: Path, monkeypat
         assert health.remote is old_remote
         assert checker._wakeup_event.is_set()
         status = _parse_server_status(
-            local_mode="managed", managed_tier="standard", self_hosted_url=None, remote_url=None, health=health
+            local_mode="managed", managed_tier=expected, self_hosted_url=None, remote_url=None, health=health
         )
         assert status.local.starting is True
         assert status.local.healthy is False
@@ -329,15 +330,15 @@ def test_rapid_tier_changes_use_latest_effective_config(tmp_path: Path, monkeypa
     """连续切换及取消覆盖只按最终有效档位启动，旧探测结果始终不可复用。"""
 
     async def _run() -> None:
-        """在重启任务处理前执行多个配置写入，最终回到默认 standard。"""
+        """在重启读取任务处理前执行多个配置写入，最终回到默认 hybrid。"""
         _, server, _, health, checker = await _services(tmp_path, monkeypatch)
         started = _mock_child_lifecycle(monkeypatch, health)
         for tier in ("standard", "basic", "standard", "basic"):
             await server.set_config("parse_server.local.managed_tier", ConfigSetRequest(value=tier))
             assert health.local.probe.healthy is False
         await server.unset_config("parse_server.local.managed_tier")
-        await checker._try_restart_managed_for_tier_change(health, "standard")
-        assert started == ["standard"]
+        await checker._try_restart_managed_for_tier_change(health, "hybrid")
+        assert started == ["hybrid"]
         assert health.local.probe.healthy is False
         assert health.local_starting is True
         assert health.managed_tier_transition is True

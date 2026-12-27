@@ -162,7 +162,7 @@ def test_config_set_managed_tier_rejects_missing_models(
     assert payload["error"]["param"] == "parse_server.local.managed_tier"
     assert "MinerU-4_models_torch" in payload["error"]["message"]
     assert f"mineru-kit models download --tier {model_tier}" in payload["error"]["message"]
-    assert config_response.json()["value"] == "standard"
+    assert config_response.json()["value"] == "hybrid"
     assert config_response.json()["source"] == "default"
 
 
@@ -212,7 +212,7 @@ def test_config_set_managed_mode_rejects_missing_models_for_current_tier(
     payload = response.json()
     assert payload["error"]["code"] == "parse_server_model_not_ready"
     assert payload["error"]["param"] == "parse_server.local.mode"
-    assert "mineru-kit models download --tier standard" in payload["error"]["message"]
+    assert "mineru-kit models download --tier hybrid" in payload["error"]["message"]
     assert config_response.json()["value"] == "disabled"
     assert config_response.json()["source"] == "default"
 
@@ -631,7 +631,7 @@ def test_managed_parse_server_startup_ignores_invalid_tier_override(monkeypatch,
     def _popen(*args: object, **kwargs: object) -> _Proc:
         cmd = args[0]
         assert "--tier" in cmd
-        assert cmd[cmd.index("--tier") + 1] == "standard"
+        assert cmd[cmd.index("--tier") + 1] == "hybrid"
         return _Proc()
 
     def _skip_background_task(*args, **kwargs):
@@ -663,7 +663,7 @@ def test_managed_parse_server_startup_ignores_invalid_tier_override(monkeypatch,
         status_response = client.get("/api/v1/server/status")
 
     assert config_response.json()["value"] == "ultra"
-    assert status_response.json()["parse_server"]["local"]["managed_tier"] == "standard"
+    assert status_response.json()["parse_server"]["local"]["managed_tier"] == "hybrid"
 
 
 def test_managed_parse_server_shutdown_uses_health_proc(monkeypatch, tmp_path) -> None:

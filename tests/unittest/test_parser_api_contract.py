@@ -451,13 +451,15 @@ def test_server_and_deployment_tier_constants_match_product_contract() -> None:
 
 
 def test_implicit_tier_selection_excludes_advanced() -> None:
-    assert DEFAULT_QUALITY_TIER_SELECTION_ORDER == ("standard", "basic")
+    assert DEFAULT_QUALITY_TIER_SELECTION_ORDER == ("hybrid", "standard", "basic")
     assert QUALITY_TIERS == frozenset(("basic", "standard", "advanced", "hybrid"))
-    assert PARSING_RULE_TIER_SELECTION_ORDER == ("standard", "basic", "flash")
+    assert PARSING_RULE_TIER_SELECTION_ORDER == ("hybrid", "standard", "basic", "flash")
     assert select_default_quality_tier(("basic", "advanced", "standard")) == "standard"
+    assert select_default_quality_tier(("basic", "advanced", "standard", "hybrid")) == "hybrid"
     assert select_default_quality_tier(("advanced", "basic")) == "basic"
     assert select_default_quality_tier(("advanced",)) is None
     assert select_parsing_rule_tier(("advanced", "basic", "flash")) == "basic"
+    assert select_parsing_rule_tier(("advanced", "basic", "hybrid", "flash")) == "hybrid"
     assert select_parsing_rule_tier(("advanced", "flash")) == "flash"
 
 
@@ -796,7 +798,7 @@ def test_api_server_defaults_to_hardware_recommendation(tmp_path: Path, monkeypa
     app = create_app(upload_dir=str(tmp_path))
 
     assert app.state.model_tier == "standard"
-    assert app.state.default_tier == "standard"
+    assert app.state.default_tier == "hybrid"
     assert app.state.tier_runtime_options["standard"].effort == "high"
     assert [tier["id"] for tier in app.state.tiers] == ["flash", "basic", "standard", "advanced", "hybrid"]
     assert app.state.tier_runtime_options["flash"].effort == "flash"
@@ -1255,7 +1257,7 @@ def test_api_server_cli_defaults_to_hardware_recommendation(monkeypatch: pytest.
     assert result.exit_code == 0
     assert seen == {
         "tiers": ["flash", "basic", "standard", "advanced", "hybrid"],
-        "default_tier": "standard",
+        "default_tier": "hybrid",
         "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "advanced": "xhigh", "hybrid": "hybrid"},
     }
 
@@ -1280,7 +1282,7 @@ def test_api_server_cli_accepts_advanced_ceiling(monkeypatch: pytest.MonkeyPatch
     assert result.exit_code == 0
     assert seen == {
         "tiers": ["flash", "basic", "standard", "advanced", "hybrid"],
-        "default_tier": "standard",
+        "default_tier": "hybrid",
         "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "advanced": "xhigh", "hybrid": "hybrid"},
     }
 
@@ -1305,7 +1307,7 @@ def test_api_server_cli_accepts_list_without_advanced(monkeypatch: pytest.Monkey
     assert result.exit_code == 0
     assert seen == {
         "tiers": ["flash", "basic", "standard", "hybrid"],
-        "default_tier": "standard",
+        "default_tier": "hybrid",
         "effort_by_tier": {"flash": "flash", "basic": "medium", "standard": "high", "hybrid": "hybrid"},
     }
 
@@ -1372,3 +1374,26 @@ def test_api_server_cli_help_exposes_tier_only_runtime_selection() -> None:
 
 def test_api_server_public_exports_are_runtime_entrypoints_only() -> None:
     assert set(api_server.__all__) == {"create_app", "main"}
+
+
+def test_mineru_parser_default_hybrid_and_non_pdf_safety(tmp_path: Path) -> None:
+    """Default MinerUParser uses hybrid for PDFs, falls back to standard for png/docx, and keeps explicit hybrid strict."""
+    from PIL import Image
+
+    from mineru.errors import InvalidRequestError
+    from mineru.parser import MinerUParser
+
+    parser = MinerUParser()
+    assert parser.tier == "hybrid"
+
+    png_path = tmp_path / "sample.png"
+    Image.new("RGB", (16, 16), (255, 255, 255)).save(png_path, format="PNG")
+    assert parser._prepare_input(png_path).effective_tier == "standard"
+
+    html_path = tmp_path / "sample.html"
+    html_path.write_text("<html><body><p>hello</p></body></html>", encoding="utf-8")
+    assert parser._prepare_input(html_path).effective_tier == "standard"
+
+    explicit = MinerUParser(tier="hybrid")
+    with pytest.raises(InvalidRequestError, match="Hybrid requires a PDF"):
+        explicit._prepare_input(png_path)

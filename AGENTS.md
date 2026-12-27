@@ -2,7 +2,7 @@
 
 ## PDF-to-Markdown Priorities
 
-**Accuracy is MinerU's primary KPI.** A reader should be able to use a journal article's Markdown without checking every claim, equation or table against the PDF. Aim for an extremely low error rate across document families. A speed gain cannot justify silently losing or changing source content.
+**Accuracy is MinerU's primary KPI.** A reader should be able to use a journal article's Markdown without checking every claim, equation or table against the PDF. Aim for an extremely low error rate across document families. A speed gain cannot justify silently losing or changing source content. Treat PDF-to-Markdown improvement as a constrained multi-objective optimization problem governed by Pareto dominance (see [Optimize on the Pareto frontier](#6-optimize-on-the-pareto-frontier)).
 
 Apply these principles when designing, implementing and reviewing PDF changes. State the reader-visible problem, the affected paths and the evidence that would justify the change. Use focused checks during development. Apply the full comparison below before promoting a change to a production default.
 
@@ -44,6 +44,41 @@ Follow [implementation ownership](#1-implementation-ownership). Keep DocVortex i
 - Design the review task alongside the experiment. Show the exact question, the target region and enough surrounding PDF content to answer it. Let reviewers flag insufficient evidence. Preserve original answers, corrections and unresolved cases across regeneration and resume.
 - Evaluate production accuracy against frozen, independently reviewed references that cover the affected behavior. Reuse suitable existing gold labels. Report automated results, human verification coverage and unresolved cases separately.
 - Keep reusable review tools and tests under version control. Review changes to task generation, displays, label formats and scoring for their effect on past decisions and benchmark comparability. Test with synthetic examples and keep private reviewer data local.
+
+### 6. Optimize on the Pareto frontier
+
+PDF-to-Markdown transcription is a constrained **multi-objective optimization (MOO)** problem, not a single-scalar tuning task. Gains on one content class, document family, or runtime metric frequently risk regressions elsewhere. Do not hide regressions inside a weighted average; preserve the full objective vector and make promotion decisions using Pareto dominance. See [docs/proposals/hybrid-v3/regime-pareto-design.md](docs/proposals/hybrid-v3/regime-pareto-design.md) for the full structural design covering the `Identify → Route → Conquer` regime architecture, cross-modal native/VLM synergy, and repository ownership boundaries.
+
+#### Constrained multi-objective formulation
+
+- **Hard feasibility constraints (must hold before a candidate enters the frontier):** Schema 2.0 protocol validity, zero unhandled errors or silent error swallowing, architectural ownership (`DocVortex` zero-ML independence and relative internal `MinerU` imports), zero unapproved regression on frozen human-verified gold references, and the [10/10 repeatability check](#3-require-repeatable-transcription) at release promotion.
+- **Primary fidelity objective vector (tracked per content class and document family):**
+  1. Prose fidelity (spelling, ligatures, diacritics, Unicode mapping, hyphenation across line breaks).
+  2. Math fidelity (inline and display delimiters, symbols, signs, subscripts, superscripts, font/operator styles).
+  3. Table fidelity (rectangular structure, cell-to-header alignment, spans, numeric conservation).
+  4. Visual ownership and reading order (figures, charts, captions, footnotes, endnotes, multi-column flow).
+  5. Chrome separation across `default` and `full` render modes (headers, footers, page numbers, watermarks vs body content).
+  6. Out-of-sample generalization across held-out document families.
+- **Secondary operational objective vector (trade-off and tie-breaking axes once fidelity constraints hold):** warm median and p95 latency, compute/VRAM/GPU-unit cost, fallback frequency, and architectural simplicity/reversibility (fewer rules, lower maintenance surface, explicit kill-switches).
+
+#### Pareto decision rules
+
+- **Strictly dominating candidate → adopt.** A candidate strictly dominates the incumbent when it is feasible, no worse on every objective axis, and strictly better on at least one axis with zero confirmed regressions and zero unresolved uncertainties. Promote it with regression tests and an explicit rollback path.
+- **Pareto-dominated candidate → reject.** Reject any candidate that regresses a primary fidelity objective without an accepted trade-off, or trades primary fidelity for secondary speed or simplicity. Record the negative result and counterexamples so future iterations do not repeat it.
+- **Non-dominated technical trade-off → push the frontier before escalating.** When a candidate improves one objective axis while regressing another (for example, higher recall on one document family causing false triggers on another), neither merge it nor ask the human to choose a lesser evil. Diagnose the counterexamples, tighten gating or document-evidence guards, and re-evaluate to shift the frontier outward.
+- **Irreducible Pareto frontier → human preference selection.** Escalate to the human only when two feasible candidates remain mutually non-dominated due to a genuine preference or policy trade-off (for example, ambiguous chrome/label visibility, formatting policy, or an accuracy-versus-compute weighting).
+- **Lexicographic quality-first rule & autonomous escalation.** Always prefer the option that delivers the highest transcription quality. Only when two options achieve the same high quality should you choose the option that takes less time to transcribe. Decide autonomously whenever objective evidence or blind visual judging selects the winner; call **Golden Reviewer** (with runnable `--stats` and `--gui --blind` commands per [tools/REVIEW_DESIGN.md](tools/REVIEW_DESIGN.md)) only for genuine preference trade-offs or uncertain diffs.
+
+#### Pareto-guided agentic self-improvement loop
+
+1. **Diagnose and hypothesize.** Surface concrete source-versus-Markdown defects from frozen gold checks, automated invariants, and blind visual audits on held-out PDFs. Before editing, state the target objective axis, explicit non-regression axes, and expected operational impact.
+2. **Batch orthogonal experiments.** Group independent candidate arms into warm accelerated GPU runs (such as remote GPU `vllm` FP16 batches) to amortize startup cost and explore multiple hypotheses at high throughput. Keep unvalidated candidates behind explicit opt-in flags; reserve target local-hardware checks for release gates.
+3. **Evaluate full diffs across the objective vector.** Diff `default.md`, `full.md`, and `MiddleJson` against the incumbent frontier across both frozen benchmarks and unseen document families. Score every substantive diff with deterministic oracles plus strictly blind multimodal visual judges (neutral item IDs, randomized candidate order, hidden keys, high-resolution full-page and crop renders) returning `win`, `loss`, `tie`, or `uncertain`. Report objective axes separately and keep missing evidence unscored.
+4. **Update the frontier and triage.** Auto-adopt strictly dominating changes with regression tests; auto-reject dominated arms; iterate on non-dominated technical trade-offs to eliminate regressions; compile remaining `uncertain` or irreducible policy trade-offs into a blind side-by-side Golden Reviewer pack with exact runnable `--stats` and `--gui --blind` commands per [tools/REVIEW_DESIGN.md](tools/REVIEW_DESIGN.md).
+5. **Stop only at explicit exit conditions.** The autonomous loop hands control back to the human only when:
+   - **Frontier convergence:** no remaining actionable diffs and no new defects found by automated checks or blind visual audits on held-out families;
+   - **Human preference selection:** irreducible non-dominated trade-offs or uncertain diffs remain compiled in a blind Golden Reviewer pack awaiting human review; or
+   - **Governance gate:** an action requires explicit approval (release repeatability verification, commits/tags/pushes, or pruning dormant code without a golden-verified baseline).
 
 ## Development Environment
 
@@ -254,7 +289,7 @@ MinerU retains OCR, VLM, and Hybrid inference (`hybrid_candidate.py`, `layout_re
 - **Flash + `txt`** uses the DocVortex native PDF model.
 - **Flash + `auto`** routes the `txt` classification to DocVortex and the `ocr` classification to MinerU's existing Flash OCR.
 - **Flash + `ocr`** uses the existing Flash OCR directly.
-- **Hybrid (`effort="hybrid"`)** is PDF-only. It combines Hybrid page inference, borderline `text` rescue (`layout_rescue.py`) and DocVortex `project_hybrid_middle_json` with `SaTOnnxResolver`. The 4.4.3+jason.3 release uses `run_sync` for Hybrid in `aio_doc_analyze`. The experimental pipeline also supports `aio_process_hybrid_pdf_pages` when native async VLM dispatch is selected. Verify the actual path when comparing runs.
+- **Hybrid (`effort="hybrid"`)** is PDF-only. It combines Hybrid page inference, borderline `text` rescue (`layout_rescue.py`) and DocVortex `project_hybrid_middle_json` with `SaTOnnxResolver`. As of 4.4.3+jason.4 (`a8c670ef`), `aio_doc_analyze` dispatches `effort="hybrid"` through `aio_process_hybrid_pdf_pages` when native async VLM dispatch is selected (`uses_native_async_vlm()`); otherwise it uses `run_sync`. Verify the actual path when comparing runs.
 - **Other tiers** retain their existing inference pipelines and share DocVortex's basic PDF access, types, post-processing, and rendering capabilities.
 
 Native parsing must avoid adding its own classification or OCR fallback. Native formats other than PDF support only whole-document parsing. PDF page ranges continue to use `1-5`, `r1`, and `all`.

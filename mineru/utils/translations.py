@@ -479,8 +479,8 @@ ZH_MESSAGES: dict[str, str] = {
     "Maximum pages per PDF or paginated image conversion; omitted: unlimited": "PDF 或拆页图片单次转换的最大页数；省略时不限制",
     "Show local examples": "显示本地示例",
     "Expose the Gradio event API": "开放 Gradio 事件 API",
-    "Managed API server tier ceiling: auto, flash, basic, standard, advanced; ignored with --api-url": (
-        "托管 API server 的档位上限：auto、flash、basic、standard、advanced；指定 --api-url 时忽略"
+    "Managed API server tier ceiling: auto, flash, basic, standard, advanced, hybrid; ignored with --api-url": (
+        "托管 API server 的档位上限：auto、flash、basic、standard、advanced、hybrid；指定 --api-url 时忽略"
     ),
     "WebUI conversion limit (MINERU_WEBUI_CONCURRENCY). Managed worker shares the limit (default: 1); "
     "with --api-url the default is no local limit.": (
@@ -488,6 +488,8 @@ ZH_MESSAGES: dict[str, str] = {
         "指定 --api-url 时默认不设本地转换上限。"
     ),
     "Disable managed server image analysis": "禁用托管服务的图像分析",
+    "Preserve figures without generated interpretation": "保留图表，不生成 AI 解读",
+    "Preserve figures without generated interpretation in local scans": "在本地扫描件中保留图表，不生成 AI 解读",
     "Preload managed server models": "预加载托管服务的模型",
     # ------------------------------------------------------- kit api-server
     "Unsupported server tier '{tier}'. Supported server tiers: {tiers}": "不支持的服务档位 '{tier}'。支持的档位: {tiers}",
@@ -498,8 +500,8 @@ ZH_MESSAGES: dict[str, str] = {
     "Upstream Tasks API base URL": "上游 Tasks API 基础 URL",
     "Upstream Bearer API key": "上游 Bearer API 密钥",
     "File parse recovery state directory": "同步解析请求恢复目录",
-    "PDF/image tier ceiling: flash, basic, standard, advanced; or auto": (
-        "PDF/图片档位上限: flash、basic、standard、advanced;或 auto 自动选择"
+    "PDF/image tier ceiling: flash, basic, standard, advanced, hybrid; or auto": (
+        "PDF/图片档位上限: flash、basic、standard、advanced、hybrid;或 auto 自动选择"
     ),
     "Disable Flash tier advertisement and execution": "禁用 Flash 档位的广播与执行",
     "Disable Advanced tier advertisement and execution": "禁用 Advanced 档位的广播与执行",
@@ -586,14 +588,14 @@ ZH_MESSAGES: dict[str, str] = {
     "Model repo: MinerU-4_models_torch, MinerU-4_models_onnx, or a VLM repo": (
         "模型仓库: MinerU-4_models_torch、MinerU-4_models_onnx 或 VLM 仓库"
     ),
-    "Model tier to prepare: basic or standard": "要准备的模型档位: basic 或 standard",
+    "Model tier to prepare: basic, standard or hybrid": "要准备的模型档位: basic、standard 或 hybrid",
     "Small model backend: auto, onnx, torch. Ignored when REPO is given.": "小模型后端: auto、onnx、torch。指定 REPO 时忽略。",
     "Local VLM engine: auto, llama-cpp, vllm, lmdeploy, mlx. Ignored when REPO is given.": (
         "本地 VLM 引擎: auto、llama-cpp、vllm、lmdeploy、mlx。指定 REPO 时忽略。"
     ),
     "Model source: auto, huggingface, or modelscope": "模型来源: auto、huggingface 或 modelscope",
     "Optional model repo name": "可选的模型仓库名",
-    "Optional model tier: basic or standard": "可选的模型档位: basic 或 standard",
+    "Optional model tier: basic, standard or hybrid": "可选的模型档位: basic、standard 或 hybrid",
     "{repo}: ok": "{repo}: 正常",
     "{repo}: missing key paths: {missing}": "{repo}: 缺少关键路径: {missing}",
     # --------------------------------------------------------- kit router
@@ -606,8 +608,8 @@ ZH_MESSAGES: dict[str, str] = {
         "单文件最大执行秒数（仅托管模式生效，默认 3600）"
     ),
     "Host for managed api-server workers": "托管 api-server worker 的主机",
-    "Managed worker tier ceiling: auto, flash, basic, standard, advanced": (
-        "托管 worker 档位上限: auto、flash、basic、standard、advanced"
+    "Managed worker tier ceiling: auto, flash, basic, standard, advanced, hybrid": (
+        "托管 worker 档位上限: auto、flash、basic、standard、advanced、hybrid"
     ),
     "Concurrency per managed worker": "每个托管 worker 的并发数",
     "Preload models in managed workers": "在托管 worker 中预加载模型",

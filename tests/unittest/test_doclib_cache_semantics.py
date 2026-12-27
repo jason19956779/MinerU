@@ -887,7 +887,7 @@ def test_managed_parse_server_restart_ignores_invalid_tier_override(monkeypatch:
     def _popen(*args: Any, **kwargs: Any) -> _Proc:
         cmd = args[0]
         assert "--tier" in cmd
-        assert cmd[cmd.index("--tier") + 1] == "standard"
+        assert cmd[cmd.index("--tier") + 1] == "hybrid"
         events.append("start")
         return _Proc()
 
@@ -918,7 +918,7 @@ def test_managed_parse_server_restart_ignores_invalid_tier_override(monkeypatch:
 
     assert events == ["start"]
     assert config_svc.value == "ultra"
-    assert health.running_managed_tier == "standard"
+    assert health.running_managed_tier == "hybrid"
 
 
 def test_managed_parse_server_restart_stops_recorded_proc_before_start(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -30,6 +30,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """只记录实际模型依赖需求，避免启动真实推理模型。"""
     check = Mock()
     monkeypatch.setattr(api_server, "ensure_tier_runtime_dependencies", check)
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: None)
     return check
 
 
@@ -41,7 +42,9 @@ def test_every_explicit_subset_is_exact(
     recommend = Mock(side_effect=AssertionError("explicit tiers must skip hardware discovery"))
     monkeypatch.setattr(tier_recommendation, "recommend_tiers", recommend)
     app = api_server.create_app(upload_dir=str(tmp_path), tiers=tiers)
-    expected_model = "standard" if {"standard", "advanced"}.intersection(tiers) else "basic" if "basic" in tiers else None
+    expected_model = (
+        "standard" if {"standard", "advanced", "hybrid"}.intersection(tiers) else "basic" if "basic" in tiers else None
+    )
     if expected_model:
         assert preflight.call_count == 1
         assert preflight.call_args.args[0] == expected_model
@@ -51,7 +54,7 @@ def test_every_explicit_subset_is_exact(
         assert tuple(item["id"] for item in client.get("/v1/tiers").json()["data"]) == tiers
         assert tuple(app.state.tier_runtime_options) == tiers
         assert not hasattr(app.state, "flash_enabled")
-        expected_default = next(t for t in ("standard", "basic", "flash", "advanced") if t in tiers)
+        expected_default = next(t for t in ("hybrid", "standard", "basic", "flash", "advanced") if t in tiers)
         assert app.state.default_tier == select_default_task_tier(tiers) == expected_default
         for options in ({}, {"tier": None}):
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], **options})
@@ -71,12 +74,12 @@ def test_auto_recommendation_is_fixed_at_creation(
     recommend.return_value = SimpleNamespace(pdf_image_tiers=("advanced",))
     with TestClient(app) as client:
         for _ in range(2):
-            assert tuple(row["id"] for row in client.get("/v1/tiers").json()["data"]) == TIERS_BY_SERVER_TIER[tiers[-1]]
+            assert tuple(row["id"] for row in client.get("/v1/tiers").json()["data"]) == tiers
     recommend.assert_called_once_with(vlm_config=app.state.vlm_config)
 
 
 @pytest.mark.parametrize(
-    ("options", "expected"), [({}, "standard"), ({"tier": None}, "standard"), ({"tier": "advanced"}, "advanced")]
+    ("options", "expected"), [({}, "hybrid"), ({"tier": None}, "hybrid"), ({"tier": "advanced"}, "advanced")]
 )
 def test_auto_server_accepts_task_with_standard_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preflight: Mock, options: dict[str, str | None], expected: str
@@ -90,7 +93,7 @@ def test_auto_server_accepts_task_with_standard_default(
         assert app.state.task_store._records[response.json()["task_id"]].options.tier == expected
 
 
-@pytest.mark.parametrize("tiers,expected", [(("flash",), "flash"), (("flash", "basic"), "basic"), (TIERS, "standard")])
+@pytest.mark.parametrize("tiers,expected", [(("flash",), "flash"), (("flash", "basic"), "basic"), (TIERS, "hybrid")])
 def test_gradio_discovers_auto_server_and_matches_task_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preflight: Mock, tiers: tuple[Tier, ...], expected: Tier
 ) -> None:
@@ -120,10 +123,18 @@ def test_invalid_cli_lists(value: str) -> None:
         parse_server_tier(value)
 
 
-def test_cli_normalization() -> None:
+def test_cli_normalization(monkeypatch: pytest.MonkeyPatch) -> None:
     """大小写及空白规范化，上限包含自身和较低档位。"""
     assert parse_server_tier(" AUTO ") is None
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: None)
+    assert parse_server_tier(" STANDARD ") == TIERS_BY_SERVER_TIER["standard"]
+
+    def _missing_sat() -> None:
+        raise FileNotFoundError("sat missing")
+
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", _missing_sat)
     assert parse_server_tier(" STANDARD ") == ("flash", "basic", "standard")
+    assert parse_server_tier(" HYBRID ") == ("flash", "basic", "standard", "hybrid")
 
 
 @pytest.mark.parametrize("options", [["--tiers", "standard"], ["--no-flash"], ["--no-advanced"]])
@@ -184,3 +195,31 @@ def test_preload_shared_models_once(
         assert tuple(app.state.tier_runtime_options) == tiers
     assert preload.call_count == 1
     assert preload.call_args.args[0] == expected
+
+
+def test_create_app_default_tier_hybrid_and_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preflight: Mock
+) -> None:
+    """default_tier='hybrid' overrides the default task tier when hybrid is advertised, else falls back."""
+    monkeypatch.setattr("mineru.model.registry.require_sat_files", lambda: None)
+    app_hybrid = api_server.create_app(
+        upload_dir=str(tmp_path / "hybrid"),
+        tiers=("flash", "standard", "hybrid"),
+        default_tier="hybrid",
+    )
+    with TestClient(app_hybrid) as client:
+        assert app_hybrid.state.default_tier == "hybrid"
+        response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}]})
+        assert response.status_code == 202, response.text
+        assert app_hybrid.state.task_store._records[response.json()["task_id"]].options.tier == "hybrid"
+
+    app_fallback = api_server.create_app(
+        upload_dir=str(tmp_path / "fallback"),
+        tiers=("flash", "standard"),
+        default_tier="hybrid",
+    )
+    with TestClient(app_fallback) as client:
+        assert app_fallback.state.default_tier == "standard"
+        response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}]})
+        assert response.status_code == 202, response.text
+        assert app_fallback.state.task_store._records[response.json()["task_id"]].options.tier == "standard"

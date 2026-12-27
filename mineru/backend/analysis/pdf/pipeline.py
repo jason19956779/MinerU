@@ -29,6 +29,14 @@ if TYPE_CHECKING:
 _SUPPORTED_PDF_EFFORTS = {"flash", "medium", "high", "xhigh", "hybrid"}
 
 
+def _per_page_regime_enabled() -> bool:
+    """判断是否启用 Hybrid 模式下的逐页 txt/ocr 路由开关。"""
+    import os
+
+    raw = os.getenv("MINERU_PER_PAGE_REGIME", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 @dataclass
 class _PDFAnalysis:
     """显式持有准备阶段部分完成时的资源，保证取消和初始化错误也能清理。"""
@@ -37,6 +45,7 @@ class _PDFAnalysis:
     hybrid_model: HybridLocalModelContext | None = None
     predictor: VlmPredictor | None = None
     parse_mode: ResolvedParseMode = "txt"
+    page_modes: list[ResolvedParseMode] | None = None
     flash_txt_mode: bool = False
 
 
@@ -58,11 +67,17 @@ def _prepare_analysis(
 
         require_sat_files()
     state.document = PDFDocument(file_bytes)
-    if parse_mode == "auto":
+    auto_mode = parse_mode == "auto"
+    if auto_mode:
         parse_mode = state.document.classify()
     if parse_mode not in ["txt", "ocr"]:
         raise ValueError(f"parse_mode {parse_mode} is not supported")
     state.parse_mode = cast(ResolvedParseMode, parse_mode)
+    if auto_mode and effort == "hybrid" and _per_page_regime_enabled():
+        raw_modes = state.document.classify_pages(document_mode=state.parse_mode)
+        state.page_modes = cast(list[ResolvedParseMode], list(raw_modes))
+        if len(set(state.page_modes)) > 1:
+            state.parse_mode = "txt" if state.page_modes.count("txt") >= state.page_modes.count("ocr") else "ocr"
     state.flash_txt_mode = effort == "flash" and state.parse_mode == "txt"
     if not state.flash_txt_mode:
         from ....model.runtime.hybrid import HybridLocalModelContextSingleton
@@ -108,6 +123,7 @@ def analyze_pdf(
                     file_bytes,
                     state.document,
                     parse_mode=state.parse_mode,
+                    page_modes=state.page_modes,
                     image_analysis=image_analysis,
                     hybrid_model=state.hybrid_model,
                     vlm_predictor=state.predictor,
@@ -152,6 +168,7 @@ async def aio_analyze_pdf(
                     file_bytes,
                     state.document,
                     parse_mode=state.parse_mode,
+                    page_modes=state.page_modes,
                     image_analysis=image_analysis,
                     hybrid_model=state.hybrid_model,
                     vlm_predictor=state.predictor,
@@ -202,11 +219,17 @@ def _build_pdf_analysis_result(
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
     page_containers: dict[int, list[list[float]]] | None = None
-    if effort == "hybrid" and state.parse_mode == "txt":
-        from docvortex.postprocess.hybrid import extract_shaded_container_rects
+    if effort == "hybrid":
+        txt_indices = (
+            [i for i, m in enumerate(state.page_modes) if m == "txt"]
+            if state.page_modes is not None
+            else (list(range(len(model_list))) if state.parse_mode == "txt" else [])
+        )
+        if txt_indices:
+            from docvortex.document.pdf.layout import extract_shaded_container_rects
 
-        page_containers = extract_shaded_container_rects(state.document, range(len(model_list)))
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_containers)
+            page_containers = extract_shaded_container_rects(state.document, txt_indices)
+    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_containers, state.page_modes)
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

@@ -158,7 +158,7 @@ def _stub_inference(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Tier]]:
 @pytest.mark.parametrize(
     "tiers,expected",
     [
-        (TIERS, "standard"),
+        (TIERS, "hybrid"),
         (("standard",), "standard"),
         (("basic", "standard"), "standard"),
         (("basic", "advanced"), "basic"),
@@ -387,8 +387,8 @@ def test_native_csv_filename_and_storage_boundary(tmp_path: Path, deployment: st
             for item in result["files"]:
                 assert item["parse"]["tier"] == "flash"
                 archive = await _archive(client, item)
-                assert b"UPLOADED_BYTES" in archive["markdown.md"]
-                assert b"SERVER_SENTINEL" not in archive["markdown.md"]
+                assert b"UPLOADED\\_BYTES" in archive["markdown.md"]
+                assert b"SERVER_SENTINEL" not in archive["markdown.md"] and b"SERVER\\_SENTINEL" not in archive["markdown.md"]
                 middle = json.loads(archive["middle_json.json"])
                 assert middle["extensions"]["mineru"]["tier"] == "flash"
             assert all("tier" not in body for _host, body in submissions)
@@ -480,3 +480,12 @@ def test_flash_only_server_parses_real_pdf_without_tier(tmp_path: Path, deployme
             assert json.loads(archive["middle_json.json"])["extensions"]["mineru"]["tier"] == "flash"
 
     asyncio.run(scenario())
+
+
+def test_task_default_tier_falls_back_from_hybrid_for_images() -> None:
+    """Default hybrid tier falls back to standard for image uploads while explicit hybrid stays hybrid."""
+    img_inputs = [TaskFileInput(file_name="photo.png", bytes=1)]
+    assert resolve_task_tier(UploadTaskOptions(), img_inputs, set(TIERS)) == "standard"
+    assert resolve_task_tier(UploadTaskOptions(tier="hybrid"), img_inputs, set(TIERS)) == "hybrid"
+    pdf_inputs = [TaskFileInput(file_name="paper.pdf", bytes=1)]
+    assert resolve_task_tier(UploadTaskOptions(), pdf_inputs, set(TIERS)) == "hybrid"

@@ -98,7 +98,8 @@ def test_file_parse_filename_is_metadata_over_tcp(live_service: _LiveService, tm
             assert 'filename="outside.zip"' in response.headers["content-disposition"]
             with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
                 markdown = archive.read("markdown.md")
-                assert b"UPLOADED_BYTES" in markdown and b"SERVER_SENTINEL" not in markdown
+                assert b"UPLOADED\\_BYTES" in markdown
+                assert b"SERVER_SENTINEL" not in markdown and b"SERVER\\_SENTINEL" not in markdown
                 assert json.loads(archive.read("middle_json.json"))["extensions"]["mineru"]["tier"] == "flash"
             assert sentinel.read_bytes() == server_data
         assert_clean(app.state.service.store.sources)

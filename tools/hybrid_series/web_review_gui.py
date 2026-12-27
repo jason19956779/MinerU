@@ -939,10 +939,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     // Header
     const hp = el("header-primary");
     hp.textContent = "";
-    const tierSpan = document.createElement("span");
-    tierSpan.className = `tier-badge tier-${item.review_tier || 1}`;
-    tierSpan.textContent = `Tier ${item.review_tier || 1}`;
-    hp.appendChild(tierSpan);
+    if (!data.blind && item.review_tier) {
+      const tierSpan = document.createElement("span");
+      tierSpan.className = `tier-badge tier-${item.review_tier}`;
+      tierSpan.textContent = `Tier ${item.review_tier}`;
+      hp.appendChild(tierSpan);
+    }
 
     const titleSpan = document.createElement("span");
     titleSpan.textContent =
@@ -1416,7 +1418,10 @@ def _serialize_state(state: GoldGuiState) -> dict[str, Any]:
         cand_a = str(item["candidate_a_markdown"])
         cand_b = str(item["candidate_b_markdown"])
         has_rendered_html = True
-        banner = f"{item.get('slug')} p.{item.get('page_1based')}  |  {item.get('subtask') or 'page'}"
+        if state.blind:
+            banner = f"{item.get('slug')} p.{item.get('page_1based')}"
+        else:
+            banner = f"{item.get('slug')} p.{item.get('page_1based')}  |  {item.get('subtask') or 'page'}"
         rendered_html = render_blind_ab_html(
             cand_a,
             cand_b,
@@ -1428,33 +1433,43 @@ def _serialize_state(state: GoldGuiState) -> dict[str, Any]:
         md_source = _extract_markdown_source(item)
         has_rendered_html = bool(md_source or item.get("rendered_md_image_path"))
         if has_rendered_html:
-            banner = f"{item.get('subtask') or 'table'}"
-            summary = str(item.get("evidence_summary") or "")
-            if summary:
-                banner = f"{item.get('slug')} p.{item.get('page_1based')}  |  {summary}"
+            if state.blind:
+                banner = f"{item.get('slug')} p.{item.get('page_1based')}" if item.get("slug") else "table"
+            else:
+                banner = f"{item.get('subtask') or 'table'}"
+                summary = str(item.get("evidence_summary") or "")
+                if summary:
+                    banner = f"{item.get('slug')} p.{item.get('page_1based')}  |  {summary}"
             rendered_html = render_markdown_table_html(md_source, header_banner=banner)
-        sections = []
-        if panel.get("rationale_line"):
-            sections.append(panel["rationale_line"])
-        if panel.get("note_line"):
-            sections.append(panel["note_line"])
-        detail_text = str(item.get("evidence_detail") or "")
-        if detail_text:
-            sections.append("─" * 38 + "\n" + detail_text)
-        payload["raw_text"] = "\n\n".join(s for s in sections if s)
+        if state.blind and md_source:
+            payload["raw_text"] = md_source
+        else:
+            sections = []
+            if not state.blind and panel.get("rationale_line"):
+                sections.append(panel["rationale_line"])
+            if panel.get("note_line"):
+                sections.append(panel["note_line"])
+            detail_text = str(item.get("evidence_detail") or "")
+            if state.blind and "EXTRACTED MARKDOWN:\n" in detail_text:
+                detail_text = detail_text.split("EXTRACTED MARKDOWN:\n", 1)[1].strip()
+            if detail_text:
+                sections.append("─" * 38 + "\n" + detail_text)
+            payload["raw_text"] = "\n\n".join(s for s in sections if s)
 
+    requires_note = {int(x) for x in state.schema.get("requires_note", [])}
+    allowed_labels = {int(x) for x in item.get("allowed_labels", [])}
     payload["item"] = {
         "case_index": case_idx,
         "display_number": item.get("display_number", case_idx),
-        "source_review": state.schema.get("pack_id") == "G12_hybrid_source_checks",
+        "source_review": bool(state.schema.get("source_review") or state.schema.get("pack_id") == "G12_hybrid_source_checks"),
         "required_fields": item.get("required_fields", item.get("note_fields", [])),
         "stable_id": str(item["stable_id"]),
         "note_fields": item.get("note_fields", []),
-        "note_answer": 1 in item.get("allowed_labels", []) and 1 in state.schema.get("requires_note", []),
+        "note_answer": bool(requires_note & allowed_labels),
         "slug": str(item.get("slug") or ""),
         "page_1based": int(item.get("page_1based") or 1),
-        "review_tier": int(item.get("review_tier") or 1),
-        "subtask": str(item.get("subtask") or ""),
+        "review_tier": None if state.blind else int(item.get("review_tier") or 1),
+        "subtask": "" if state.blind else str(item.get("subtask") or ""),
         "split": str(item.get("split") or "dev"),
         "full_image_url": f"/api/image/full?case={case_idx}",
         "crop_image_url": f"/api/image/crop?case={case_idx}",

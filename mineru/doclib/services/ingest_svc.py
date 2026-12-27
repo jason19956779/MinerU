@@ -543,7 +543,9 @@ class IngestService:
             rule_tier = cast(Tier | None, rule.get("tier"))
             rule_remote = bool(rule.get("remote", False))
             if ext in TIERED_PARSE_EXTENSIONS:
-                tier = rule_tier or parse_policy.resolve_parsing_rule_default_tier(health=self.health, remote=rule_remote)
+                tier = rule_tier or parse_policy.resolve_parsing_rule_default_tier(
+                    health=self.health, remote=rule_remote, ext=ext
+                )
                 privacy = "remote" if rule_remote and tier != "flash" else "local"
             else:
                 tier = "flash"

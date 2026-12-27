@@ -46,10 +46,12 @@ from ..config import get_config
 from ..errors import MineruError
 from ..integrations.docvortex import MinerUMetadata
 from ..filetypes import (
+    IMAGE_EXTENSIONS,
     PARSEABLE_EXTENSIONS,
     batch_effective_parse_tier,
     file_type_for_extension,
     is_flash_only_parse_extension,
+    normalize_parse_extension,
 )
 from ..types import DeploymentTier, PageInfo, Tier, select_default_task_tier
 from ..utils.async_utils import drain_future, run_sync
@@ -1609,6 +1611,7 @@ async def submit_execution(
         raise_api_error(400, code=exc.code, message=str(exc), param="files.0.page_range")
     _require_model_preload_ready(request)
     default_tier: Tier | None = request.app.state.default_tier
+    runtime_options: dict[Tier, ParserRuntimeOptions] = request.app.state.tier_runtime_options
     can_default_to_flash = _execution_can_default_to_flash(body)
     native_document = _execution_requires_flash(body)
     if native_document:
@@ -1625,9 +1628,15 @@ async def submit_execution(
                     "Pass tier='flash' explicitly for flash parsing."
                 ),
             )
-    else:
-        body.tier = body.tier or default_tier
-    runtime_options: dict[Tier, ParserRuntimeOptions] = request.app.state.tier_runtime_options
+    elif body.tier is None:
+        if (
+            not native_document
+            and default_tier == "hybrid"
+            and normalize_parse_extension(body.file_name) in IMAGE_EXTENSIONS
+        ):
+            body.tier = select_default_task_tier(set(runtime_options) - {"hybrid"}) or default_tier
+        else:
+            body.tier = default_tier
     # 公开 runtime 表仅约束 PDF/图片；原生文档始终走独立 Flash 路径。
     runtime = runtime_options_for_tier("flash") if native_document else runtime_options.get(body.tier)
     if runtime is None and can_default_to_flash:
@@ -1922,6 +1931,7 @@ def create_app(
     retention_seconds: int | None = None,
     task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
     execution_reporter: ExecutionReporter | None = None,
+    default_tier: Tier | None = None,
 ) -> FastAPI:
     """Create a FastAPI application implementing the MinerU v1 REST API.
 
@@ -1972,7 +1982,9 @@ def create_app(
             raise ParseServerStartupError(str(exc)) from exc
     model_tier = model_tier_for_server_tiers(server_tiers)
     tier_runtime_options = _runtime_options_for_server_tiers(server_tiers)
-    default_tier = select_default_task_tier(server_tiers)
+    resolved_default_tier = (
+        default_tier if default_tier is not None and default_tier in server_tiers else select_default_task_tier(server_tiers)
+    )
     _preflight_tier_dependencies(model_tier, vlm_config)
     _api_key: str | None = api_key or None
     _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
@@ -1989,7 +2001,7 @@ def create_app(
         application.state.upload_dir = _upload_dir
         application.state.server_tiers = server_tiers
         application.state.model_tier = model_tier
-        application.state.default_tier = default_tier
+        application.state.default_tier = resolved_default_tier
         application.state.tier_runtime_options = tier_runtime_options
         application.state.model_ids = [_VIRTUAL_MODEL_ID]
         application.state.model_registered_at = _model_registered_at
@@ -2124,7 +2136,7 @@ def create_app(
     application.state.upload_dir = _upload_dir
     application.state.server_tiers = server_tiers
     application.state.model_tier = model_tier
-    application.state.default_tier = default_tier
+    application.state.default_tier = resolved_default_tier
     application.state.tier_runtime_options = tier_runtime_options
     application.state.model_ids = [_VIRTUAL_MODEL_ID]
     application.state.model_registered_at = _model_registered_at
@@ -2254,7 +2266,10 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     "--tier",
     default="auto",
     type=str,
-    help="PDF/image tier ceiling: flash, basic, standard, advanced, hybrid, or auto (default). Native documents always use Flash.",
+    help=(
+        "PDF/image tier ceiling: flash, basic, standard, advanced, hybrid, or auto (default). "
+        "Native documents always use Flash."
+    ),
 )
 @click.option(
     "--concurrency",
@@ -2366,6 +2381,7 @@ def main(
         application = create_app(
             upload_dir=upload_dir,
             tiers=parse_server_tier(tier),
+            default_tier="hybrid" if tier.strip().lower() == "hybrid" else None,
             concurrency=concurrency,
             url_timeout=url_timeout,
             max_url_bytes=max_url_bytes,

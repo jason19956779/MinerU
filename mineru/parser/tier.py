@@ -51,7 +51,7 @@ class ParserRuntimeOptions:
 
 def resolve_runtime_options(tier: Tier | None = None) -> ParserRuntimeOptions:
     """统一解析 parser 运行所需的 runtime；effort 由 tier 派生。"""
-    resolved_tier: Tier = validate_tier(tier) if tier is not None else "standard"
+    resolved_tier: Tier = validate_tier(tier) if tier is not None else "hybrid"
     resolved_effort = "flash" if resolved_tier == "flash" else effort_for_tier(resolved_tier)
     return ParserRuntimeOptions(tier=resolved_tier, effort=resolved_effort)
 

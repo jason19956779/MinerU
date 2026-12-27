@@ -49,6 +49,7 @@ class _PreparedInput:
     single_image_plan_json: str | None = None
     pdf_audit: dict[str, Any] | None = None
     layout_pagination: dict[str, Any] | None = None
+    effective_tier: Tier = "hybrid"
     pipeline_metadata: dict[str, object] = field(default_factory=dict)
 
     def result(self, middle_json: MiddleJson) -> ParseResult:
@@ -74,14 +75,16 @@ class MinerUParser(DocumentParser):
     def __init__(
         self,
         *,
-        tier: Tier = "standard",
+        tier: Tier | None = None,
         parse_mode: _ParseMode = "auto",
         image_analysis: bool = False,
         vlm_config: VlmConfig | None = None,
     ) -> None:
         """保存当前解析器的 VLM 配置副本，避免其他应用或调用修改连接设置。"""
-        self.tier: Tier = tier
-        self.effort: _Effort = effort_for_tier(tier)  # type: ignore[assignment]
+        self._explicit_tier: bool = tier is not None
+        resolved_tier: Tier = tier if tier is not None else "hybrid"
+        self.tier: Tier = resolved_tier
+        self.effort: _Effort = effort_for_tier(resolved_tier)  # type: ignore[assignment]
         self.parse_mode: _ParseMode = parse_mode
         self.image_analysis: bool = image_analysis
         self.vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
@@ -139,7 +142,7 @@ class MinerUParser(DocumentParser):
         return self._finish_result(prepared, middle_json, started)
 
     def _finish_result(self, prepared: _PreparedInput, middle_json: MiddleJson, started: float) -> ParseResult:
-        if self.tier == "hybrid":
+        if prepared.effective_tier == "hybrid":
             from docvortex import __version__ as docvortex_version
 
             prepared.pipeline_metadata.update(
@@ -147,7 +150,7 @@ class MinerUParser(DocumentParser):
                 docvortex_version=docvortex_version,
                 image_analysis=self.image_analysis,
                 ocr_mode=self.parse_mode,
-                tier=self.tier,
+                tier=prepared.effective_tier,
                 duration_ms=round((time.perf_counter() - started) * 1000),
             )
         return prepared.result(middle_json)
@@ -156,7 +159,7 @@ class MinerUParser(DocumentParser):
         """将准备后的输入和实例连接配置传入同步分析入口。"""
         return doc_analyze(
             prepared.file_bytes,
-            effort=self.effort,
+            effort=cast(_Effort, effort_for_tier(prepared.effective_tier)),
             parse_mode=self.parse_mode,
             image_analysis=self.image_analysis,
             page_index_map=prepared.retained_page_indices,
@@ -173,7 +176,7 @@ class MinerUParser(DocumentParser):
         """将准备后的输入和实例连接配置传入异步分析入口。"""
         return await aio_doc_analyze(
             prepared.file_bytes,
-            effort=self.effort,
+            effort=cast(_Effort, effort_for_tier(prepared.effective_tier)),
             parse_mode=self.parse_mode,
             image_analysis=self.image_analysis,
             page_index_map=prepared.retained_page_indices,
@@ -207,8 +210,13 @@ class MinerUParser(DocumentParser):
         except PermissionError as exc:
             raise InvalidRequestError("file_permission_denied", str(exc), "input") from exc
         source_suffix = suffix
-        if self.tier == "hybrid" and suffix in IMAGE_EXTENSIONS:
+        if self._explicit_tier and self.tier == "hybrid" and suffix in IMAGE_EXTENSIONS:
             raise InvalidRequestError("invalid_request", "Hybrid requires a PDF. Select another tier for images.", "tier")
+        effective_tier: Tier = (
+            "standard"
+            if not self._explicit_tier and self.tier == "hybrid" and source_suffix != "pdf"
+            else self.tier
+        )
 
         pagination = None
         if suffix in IMAGE_EXTENSIONS:
@@ -312,6 +320,7 @@ class MinerUParser(DocumentParser):
             ),
             pdf_audit=pdf_audit,
             layout_pagination=layout_pagination,
+            effective_tier=effective_tier,
         )
 
     def _maybe_adjust_pdf_bytes(

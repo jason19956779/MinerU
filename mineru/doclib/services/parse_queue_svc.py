@@ -182,7 +182,7 @@ class ParseQueueService:
                 "tier",
             )
         if ext in TIERED_PARSE_EXTENSIONS:
-            requested_tier = tier or parse_policy.resolve_default_tier(health=self.health, remote=remote)
+            requested_tier = tier or parse_policy.resolve_default_tier(health=self.health, remote=remote, ext=ext)
         else:
             requested_tier = "flash"
 
